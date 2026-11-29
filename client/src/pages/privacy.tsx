@@ -11,11 +11,14 @@ export default function Privacy() {
       route={seoRoutes.privacy}
       eyebrow="Privacy"
       title="Privacy Policy"
-      description="How FanFicBinder handles URL fetching, local file generation, analytics, ads, cookies, and user-provided content."
+      description="How FanFicBinder handles URL fetching, local storage, file generation, Google Analytics, optional Ko-fi donations, and cookies."
     >
       <PublicSection title="Local file generation">
         <p>
           FanFicBinder creates EPUB and Reader Mode HTML files in your browser. Manual chapter text, book metadata, and cover images are used to generate your download and are not stored in a FanFicBinder account or content database.
+        </p>
+        <p>
+          No FanFicBinder account is required. Your binder, including chapter text, metadata, cover image, formatting preferences, and import progress, is autosaved in IndexedDB on this device so you can resume after reloading. You can remove this local data through your browser's site-data settings.
         </p>
       </PublicSection>
 
@@ -28,12 +31,21 @@ export default function Privacy() {
         </p>
       </PublicSection>
 
-      <PublicSection title="Analytics, ads, and cookies">
+      <PublicSection title="Google Analytics and cookies">
         <p>
-          FanFicBinder uses Google Analytics to understand aggregate site traffic and Google AdSense to show ads. These third-party services may use cookies or similar technologies according to their own policies.
+          FanFicBinder does not display ads. We use Google Analytics to understand site usage. Google Analytics may collect usage and device information and use cookies or similar technologies. See <a href="https://policies.google.com/privacy" className="text-primary hover:text-primary/80">Google's Privacy Policy</a> for details about how Google handles this information. Your binder's chapter text, book metadata, and cover images are not sent to Google Analytics by the converter.
         </p>
         <p>
           The disclosure notice can be dismissed in your browser. Dismissing it stores only a local preference on your device.
+        </p>
+      </PublicSection>
+
+      <PublicSection title="Optional Ko-fi donations">
+        <p>
+          You can support FanFicBinder through the Ko-fi button in the top banner. Donations are optional and are not required to use the converter. The button loads a script and related assets from Ko-fi, which means your browser connects to Ko-fi's servers when displaying it.
+        </p>
+        <p>
+          Clicking the button opens Ko-fi, where donations and payment information are handled by Ko-fi and its payment providers. Do not enter payment information into FanFicBinder. For details about information collected by Ko-fi, read the <a href="https://ko-fi.com/about/privacy" className="text-primary hover:text-primary/80">Ko-fi Privacy Policy</a>.
         </p>
       </PublicSection>
 

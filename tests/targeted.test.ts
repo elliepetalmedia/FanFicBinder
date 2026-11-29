@@ -732,6 +732,22 @@ function testPrerenderOutput() {
     assert.match(html, new RegExp(`property="og:url" content="${escapeRegExp(canonicalUrl)}"`));
     assert.equal(jsonLdCount, 1);
     assert.match(html, /<div id="root">[\s\S]*[A-Za-z][\s\S]*<\/div>/);
+    assert.doesNotMatch(html, /adsbygoogle|googlesyndication|ca-pub-|doubleclick/i);
+    assert.match(html, /googletagmanager\.com\/gtag\/js\?id=G-JSR0ENQPEY/);
+    assert.match(html, /gtag\('config', 'G-JSR0ENQPEY'\)/);
+
+    if (route.path === "/") {
+      assert.match(html, /Build your offline reading file, chapter by chapter\. No ads\. No accounts\. Private/);
+      assert.match(html, /href="https:\/\/ko-fi\.com\/P5G82BHOFO"/);
+      assert.match(html, /Support me on Ko-fi/);
+    }
+
+    if (route.path === "/privacy") {
+      assert.match(html, /does not display ads/);
+      assert.match(html, /Google Analytics/);
+      assert.match(html, /Optional Ko-fi donations/);
+      assert.match(html, /IndexedDB/);
+    }
 
     if (route.path !== "/") {
       assert.match(html, /Last updated/);

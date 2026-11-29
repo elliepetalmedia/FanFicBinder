@@ -1,11 +1,12 @@
 import { Book } from "lucide-react";
 import { Link } from "wouter";
+import { KofiButton } from "./KofiButton";
 
 export function SiteHeader() {
   return (
     <header className="border-b border-border bg-card py-4 sticky top-0 z-10">
       <div className="container mx-auto px-4">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto_1fr] md:items-center">
           <div className="flex items-center gap-3">
             <Link href="/" className="flex items-center gap-3">
               <div className="bg-primary/10 p-2 rounded-lg">
@@ -16,7 +17,10 @@ export function SiteHeader() {
               </span>
             </Link>
           </div>
-          <nav className="flex flex-wrap items-center gap-4 text-sm">
+          <div className="justify-self-center">
+            <KofiButton />
+          </div>
+          <nav className="flex flex-wrap items-center gap-4 text-sm md:justify-self-end">
             <Link href="/guides" className="text-muted-foreground hover:text-primary transition-colors">
               Guides
             </Link>
@@ -29,7 +33,7 @@ export function SiteHeader() {
           </nav>
         </div>
         <div className="mt-3 text-sm text-muted-foreground">
-          Build your offline reading file, chapter by chapter.
+          Build your offline reading file, chapter by chapter. No ads. No accounts. Private
         </div>
       </div>
     </header>

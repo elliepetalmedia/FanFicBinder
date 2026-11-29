@@ -27,7 +27,7 @@ export default function About() {
           EPUB and Reader Mode HTML generation happen in your browser. The first-party proxy is used only when you ask FanFicBinder to fetch a URL, and the binder content is not stored as an account, library, or database record.
         </p>
         <p>
-          For details about analytics, ads, URL fetching, and cookies, read the <Link href="/privacy" className="text-primary hover:text-primary/80">Privacy Policy</Link>.
+          For details about analytics, donations, URL fetching, and cookies, read the <Link href="/privacy" className="text-primary hover:text-primary/80">Privacy Policy</Link>.
         </p>
       </PublicSection>
 
