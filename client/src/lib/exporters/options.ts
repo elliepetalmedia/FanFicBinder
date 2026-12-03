@@ -4,11 +4,14 @@ export interface ExportOptions {
   dropCaps?: boolean;
 }
 
+const LINE_SPACING_VALUES = new Set(["1.2", "1.6", "1.8"]);
+
 export function generateCustomCSS(options: ExportOptions): string {
+  const spacing = options.spacing && LINE_SPACING_VALUES.has(options.spacing) ? options.spacing : "1.6";
   let css = `
     body {
       font-family: ${options.font === "sans" ? "sans-serif" : options.font === "dyslexic" ? "OpenDyslexic, sans-serif" : "serif"};
-      line-height: ${options.spacing || "1.6"};
+      line-height: ${spacing};
       padding: 1em;
       max-width: 100%;
     }

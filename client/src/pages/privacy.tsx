@@ -36,7 +36,10 @@ export default function Privacy() {
           FanFicBinder does not display ads. We use Google Analytics to understand site usage. Google Analytics may collect usage and device information and use cookies or similar technologies. See <a href="https://policies.google.com/privacy" className="text-primary hover:text-primary/80">Google's Privacy Policy</a> for details about how Google handles this information. Your binder's chapter text, book metadata, and cover images are not sent to Google Analytics by the converter.
         </p>
         <p>
-          The initial analytics page URL and referrer omit query strings and fragments, including story URLs passed into the converter through a guide link.
+          Guide handoffs keep a validated story URL in temporary session storage for this tab. The converter reads and removes it once, and unused handoffs are accepted for up to five minutes. Older links containing a story URL in the query string are still supported. The page moves a valid URL into session storage and removes that parameter from the address bar before the Google tag loads. Since legacy links include the URL in the initial page request, browser history or hosting request logs may have recorded it before cleanup. If temporary storage is unavailable, paste the URL into the converter manually.
+        </p>
+        <p>
+          Application analytics events use fixed event names and public page paths. They do not include story URLs, chapter text, book metadata, filenames, or selected EPUB and image contents. Google Analytics can also collect automatically measured interactions. The controls for those events, including browser-history page views, outbound clicks, site search, and file downloads, are managed in the Analytics property.
         </p>
         <p>
           Reading Calculator inputs and individualized results are not sent to analytics or saved by the calculator. We record only named interactions: first valid use and first valid deadline plan per page visit, successful clipboard copies, and clicks on its converter invitation. These events contain no entered counts, speeds, progress, deadlines, or calculated statistics.

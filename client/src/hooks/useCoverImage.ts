@@ -1,6 +1,5 @@
-import { useEffect, useState, type ChangeEvent } from "react";
-
-const MAX_COVER_BYTES = 8 * 1024 * 1024;
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import type { CoverImageFormat } from "@/lib/coverImage";
 
 interface CoverImageError {
   title: string;
@@ -10,16 +9,55 @@ interface CoverImageError {
 interface CoverImageState {
   coverImage: ArrayBuffer | null;
   coverPreview: string | null;
-  coverMimeType: string;
-  handleCoverUpload: (event: ChangeEvent<HTMLInputElement>) => void;
+  coverMimeType: CoverImageFormat;
+  coverMetadataStripped: boolean;
+  isCoverProcessing: boolean;
+  handleCoverUpload: (event: ChangeEvent<HTMLInputElement>) => Promise<void>;
   handleRemoveCover: () => void;
-  restoreCoverImage: (data: ArrayBuffer, mimeType?: string) => void;
+  restoreCoverImage: (data: ArrayBuffer, metadataStripped?: boolean) => Promise<"restored" | "invalid" | "superseded">;
+}
+
+async function readValidatedCover(file: Blob, signal: AbortSignal, alreadyMetadataStripped = false) {
+  const {
+    CoverImageError,
+    createCoverSettings,
+    decodeCoverImage,
+    renderCoverImage,
+  } = await import("@/lib/coverImage");
+  const decoded = await decodeCoverImage(file, { signal });
+  try {
+    if (alreadyMetadataStripped) {
+      const data = await file.arrayBuffer();
+      if (signal.aborted) throw new CoverImageError("cancelled");
+      return { data, mimeType: decoded.format, metadataStripped: true };
+    }
+
+    const settings = createCoverSettings(decoded, {
+      aspect: "original",
+      resolution: "high",
+      fit: "fit",
+      format: decoded.format,
+      quality: 0.95,
+      allowUpscaling: false,
+    });
+    const prepared = await renderCoverImage(decoded, settings, { signal });
+    const data = await prepared.blob.arrayBuffer();
+    if (signal.aborted) throw new CoverImageError("cancelled");
+    return { data, mimeType: prepared.format, metadataStripped: true };
+  } finally {
+    decoded.close();
+  }
 }
 
 export function useCoverImage(onError: (error: CoverImageError) => void): CoverImageState {
   const [coverImage, setCoverImage] = useState<ArrayBuffer | null>(null);
   const [coverPreview, setCoverPreview] = useState<string | null>(null);
-  const [coverMimeType, setCoverMimeType] = useState<string>("image/jpeg");
+  const [coverMimeType, setCoverMimeType] = useState<CoverImageFormat>("image/jpeg");
+  const [coverMetadataStripped, setCoverMetadataStripped] = useState(false);
+  const [isCoverProcessing, setIsCoverProcessing] = useState(false);
+  const requestId = useRef(0);
+  const activeController = useRef<AbortController | null>(null);
+  const hasUserChangedCover = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -27,63 +65,90 @@ export function useCoverImage(onError: (error: CoverImageError) => void): CoverI
     };
   }, [coverPreview]);
 
-  const handleCoverUpload = (event: ChangeEvent<HTMLInputElement>) => {
+  useEffect(() => () => {
+    requestId.current += 1;
+    activeController.current?.abort();
+  }, []);
+
+  const handleCoverUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-
-    if (!file.type.startsWith("image/")) {
-      onError({
-        title: "Invalid File",
-        description: "Please upload an image file.",
-      });
-      event.currentTarget.value = "";
-      return;
-    }
-
-    if (file.size > MAX_COVER_BYTES) {
-      onError({
-        title: "Cover Too Large",
-        description: "Please upload an image under 8 MB.",
-      });
-      event.currentTarget.value = "";
-      return;
-    }
-
-    const previewUrl = URL.createObjectURL(file);
-    if (coverPreview) URL.revokeObjectURL(coverPreview);
-    setCoverPreview(previewUrl);
-    setCoverMimeType(file.type || "image/jpeg");
-
-    const reader = new FileReader();
-    reader.onload = (loadEvent) => {
-      if (loadEvent.target?.result) {
-        setCoverImage(loadEvent.target.result as ArrayBuffer);
-      }
-    };
-    reader.readAsArrayBuffer(file);
+    hasUserChangedCover.current = true;
     event.currentTarget.value = "";
+
+    activeController.current?.abort();
+    const controller = new AbortController();
+    activeController.current = controller;
+    const currentRequest = ++requestId.current;
+    setIsCoverProcessing(true);
+
+    try {
+      const cover = await readValidatedCover(file, controller.signal);
+      if (currentRequest !== requestId.current || controller.signal.aborted) return;
+      const previewUrl = URL.createObjectURL(new Blob([cover.data], { type: cover.mimeType }));
+      setCoverImage(cover.data);
+      setCoverMimeType(cover.mimeType);
+      setCoverMetadataStripped(cover.metadataStripped);
+      setCoverPreview(previewUrl);
+    } catch (error) {
+      if (currentRequest !== requestId.current || controller.signal.aborted) return;
+      const description = error instanceof Error && error.name === "CoverImageError"
+        ? error.message
+        : "The selected image could not be read. Choose a JPEG or PNG image and try again.";
+      onError({ title: "Cover Image Could Not Be Used", description });
+    } finally {
+      if (currentRequest === requestId.current) {
+        activeController.current = null;
+        setIsCoverProcessing(false);
+      }
+    }
   };
 
   const handleRemoveCover = () => {
-    if (coverPreview) URL.revokeObjectURL(coverPreview);
+    hasUserChangedCover.current = true;
+    requestId.current += 1;
+    activeController.current?.abort();
+    activeController.current = null;
+    setIsCoverProcessing(false);
     setCoverPreview(null);
     setCoverImage(null);
     setCoverMimeType("image/jpeg");
+    setCoverMetadataStripped(false);
   };
 
-  const restoreCoverImage = (data: ArrayBuffer, mimeType?: string) => {
-    const mime = mimeType || "image/jpeg";
-    const previewUrl = URL.createObjectURL(new Blob([data], { type: mime }));
-    if (coverPreview) URL.revokeObjectURL(coverPreview);
-    setCoverPreview(previewUrl);
-    setCoverImage(data);
-    setCoverMimeType(mime);
+  const restoreCoverImage = async (data: ArrayBuffer, metadataStripped = false) => {
+    if (hasUserChangedCover.current) return "superseded" as const;
+    activeController.current?.abort();
+    const controller = new AbortController();
+    activeController.current = controller;
+    const currentRequest = ++requestId.current;
+    setIsCoverProcessing(true);
+
+    try {
+      const cover = await readValidatedCover(new Blob([data]), controller.signal, metadataStripped);
+      if (currentRequest !== requestId.current || controller.signal.aborted) return "superseded" as const;
+      const previewUrl = URL.createObjectURL(new Blob([cover.data], { type: cover.mimeType }));
+      setCoverImage(cover.data);
+      setCoverMimeType(cover.mimeType);
+      setCoverMetadataStripped(cover.metadataStripped);
+      setCoverPreview(previewUrl);
+      return "restored" as const;
+    } catch {
+      return currentRequest === requestId.current && !controller.signal.aborted ? "invalid" as const : "superseded" as const;
+    } finally {
+      if (currentRequest === requestId.current) {
+        activeController.current = null;
+        setIsCoverProcessing(false);
+      }
+    }
   };
 
   return {
     coverImage,
     coverPreview,
     coverMimeType,
+    coverMetadataStripped,
+    isCoverProcessing,
     handleCoverUpload,
     handleRemoveCover,
     restoreCoverImage,

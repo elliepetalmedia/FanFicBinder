@@ -34,7 +34,7 @@ import { SiteFooter } from "@/components/home/SiteFooter";
 import { SiteHeader } from "@/components/home/SiteHeader";
 import { ToolkitSection } from "@/components/home/ToolkitSection";
 import type { WorkImportProgress } from "@/lib/importer/workImporter";
-import { parseConverterHandoff } from "@/lib/converterHandoff";
+import { consumeConverterHandoff } from "@/lib/converterHandoff";
 import {
   appendUniqueChapter,
   BINDER_DEFAULTS,
@@ -70,6 +70,8 @@ export default function Home() {
     coverImage,
     coverPreview,
     coverMimeType,
+    coverMetadataStripped,
+    isCoverProcessing,
     handleCoverUpload,
     handleRemoveCover,
     restoreCoverImage,
@@ -116,9 +118,20 @@ export default function Home() {
   const [workController, setWorkController] = useState<AbortController | null>(null);
   const canFetchUrl = isLikelyValidUrl(trimmedUrlInput) && !isLoading && !isFetchingSequence && !isImportingWork;
 
-  // Accept handed-off URLs from guide pages (/?url=…) exactly once per load.
+  // Consume a short-lived, same-tab guide handoff once. Legacy query handoffs
+  // are captured and removed before analytics initializes in index.html.
   useEffect(() => {
-    const handed = parseConverterHandoff(window.location.search);
+    const handoffState = window as Window & { __fanficBinderHandoffUnavailable?: boolean };
+    if (handoffState.__fanficBinderHandoffUnavailable) {
+      toast({
+        title: "Paste the URL into the converter",
+        description: "The story URL could not be carried over. Paste it into the converter manually.",
+      });
+      delete handoffState.__fanficBinderHandoffUnavailable;
+      return;
+    }
+
+    const handed = consumeConverterHandoff();
     if (handed) setUrlInput(handed);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -162,7 +175,7 @@ export default function Home() {
         setIsBinderReady(true);
         return;
       }
-      if (snapshot && (snapshot.chapters.length > 0 || snapshot.ao3Import)) {
+      if (snapshot && (snapshot.chapters.length > 0 || snapshot.ao3Import || snapshot.cover)) {
         setChapters(snapshot.chapters);
         setBookTitle(snapshot.bookTitle);
         setAuthorName(snapshot.authorName);
@@ -170,36 +183,22 @@ export default function Home() {
         setSpacing(snapshot.spacing);
         setDropCaps(snapshot.dropCaps);
         setOutputFormat(snapshot.outputFormat);
-        if (snapshot.cover) {
-          try {
-            restoreCoverImage(snapshot.cover.data, snapshot.cover.mimeType);
-          } catch {
-            // A corrupt cover must not block the rest of the restore.
-          }
-        }
-        if (snapshot.ao3Import) {
-          const remaining = getRemainingChapters(
-            snapshot.ao3Import.manifest,
-            collectSourceUrls(snapshot.chapters),
-          );
-          if (remaining.length > 0) {
-            setResumableImport(snapshot.ao3Import);
-            toast({
-              title: "Binder Restored",
-              description: `${snapshot.chapters.length} chapter${snapshot.chapters.length === 1 ? "" : "s"} restored. An interrupted AO3 import (${remaining.length} remaining) can be resumed below.`,
-            });
-          } else {
-            toast({
-              title: "Binder Restored",
-              description: `${snapshot.chapters.length} chapter${snapshot.chapters.length === 1 ? "" : "s"} restored from this device.`,
-            });
-          }
-        } else {
-          toast({
-            title: "Binder Restored",
-            description: `${snapshot.chapters.length} chapter${snapshot.chapters.length === 1 ? "" : "s"} restored from this device.`,
-          });
-        }
+
+        const pendingImport = snapshot.ao3Import;
+        const remaining = pendingImport
+          ? getRemainingChapters(pendingImport.manifest, collectSourceUrls(snapshot.chapters)).length
+          : 0;
+        if (pendingImport && remaining > 0) setResumableImport(pendingImport);
+
+        const coverRestoreResult = snapshot.cover
+          ? await restoreCoverImage(snapshot.cover.data, snapshot.cover.metadataStripped === true)
+          : undefined;
+        if (cancelled) return;
+        const chapterCount = snapshot.chapters.length;
+        const chapterSummary = `${chapterCount} chapter${chapterCount === 1 ? "" : "s"} restored from this device.`;
+        const importNote = remaining > 0 ? ` An interrupted AO3 import (${remaining} remaining) can be resumed below.` : "";
+        const coverNote = coverRestoreResult === "invalid" ? " The saved cover was skipped because it is invalid or unsupported." : "";
+        toast({ title: "Binder Restored", description: chapterSummary + importNote + coverNote });
       }
       setIsBinderReady(true);
     })();
@@ -222,6 +221,7 @@ export default function Home() {
         outputFormat,
         coverImage,
         coverMimeType,
+        coverMetadataStripped,
         chapters,
         ao3Import: resumableImport ?? (ao3Manifest
           ? {
@@ -248,6 +248,7 @@ export default function Home() {
     outputFormat,
     coverImage,
     coverMimeType,
+    coverMetadataStripped,
     ao3Manifest,
     resumableImport,
     trimmedUrlInput,
@@ -573,6 +574,14 @@ export default function Home() {
   };
 
   const handleDownload = async () => {
+    if (isCoverProcessing) {
+      toast({
+        title: "Cover Still Being Checked",
+        description: "Wait for the cover image check to finish before downloading.",
+      });
+      return;
+    }
+
     if (chapters.length === 0) {
       toast({
         title: "Binder Empty",
@@ -591,7 +600,7 @@ export default function Home() {
         await generateReaderModeHTML(chapters, {
           title: bookTitle,
           author: authorName,
-          cover: coverImage
+          cover: coverImage,
         });
         toast({
           title: "Reader Mode HTML Ready",
@@ -604,7 +613,7 @@ export default function Home() {
         await generateEpub(chapters, {
           title: bookTitle,
           author: authorName,
-          cover: coverImage
+          cover: coverImage,
         }, {
           font,
           spacing,
@@ -973,6 +982,7 @@ export default function Home() {
               bookTitle={bookTitle}
               authorName={authorName}
               coverPreview={coverPreview}
+              isCoverProcessing={isCoverProcessing}
               onBookTitleChange={setBookTitle}
               onAuthorNameChange={setAuthorName}
               onCoverUpload={handleCoverUpload}
@@ -984,8 +994,8 @@ export default function Home() {
             chapters={chapters}
             totalWords={totalWords}
             outputFormat={outputFormat}
-            isExporting={isExporting}
-            toolStatus={toolStatus}
+            isExporting={isExporting || isCoverProcessing}
+            toolStatus={isCoverProcessing ? "Checking cover image…" : toolStatus}
             onClearChapters={handleClearBinder}
             onRemoveChapter={handleRemoveChapter}
             onDownload={handleDownload}
@@ -1004,9 +1014,9 @@ export default function Home() {
               size="lg"
               className="w-full bg-primary text-primary-foreground hover:bg-primary/90 font-bold shadow-lg shadow-primary/20"
               onClick={handleDownload}
-              disabled={isExporting}
+              disabled={isExporting || isCoverProcessing}
             >
-              {isExporting ? (
+              {isExporting || isCoverProcessing ? (
                 <Loader2 className="mr-2 h-5 w-5 animate-spin" />
               ) : (
                 <Download className="mr-2 h-5 w-5" />

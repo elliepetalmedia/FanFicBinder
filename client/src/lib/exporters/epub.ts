@@ -2,9 +2,104 @@ import JSZip from "jszip";
 import saveAs from "file-saver";
 import { escapeXml, type BookMetadata, type Chapter } from "@/lib/chapter";
 import { sanitizeContent } from "@/lib/content/sanitize";
+import { inspectSafeRasterHeader } from "@/lib/epubContent";
 import { generateCustomCSS, type ExportOptions } from "./options";
 
-export async function generateEpub(
+function removeInvalidXmlCharacters(value: string): string {
+  return Array.from(value).filter((character) => {
+    const codePoint = character.codePointAt(0) ?? 0;
+    return codePoint === 0x09 || codePoint === 0x0a || codePoint === 0x0d ||
+      (codePoint >= 0x20 && codePoint <= 0xd7ff) ||
+      (codePoint >= 0xe000 && codePoint <= 0xfffd) ||
+      (codePoint >= 0x10000 && codePoint <= 0x10ffff);
+  }).join("");
+}
+
+function cleanXmlText(value: string): string {
+  return escapeXml(removeInvalidXmlCharacters(value));
+}
+
+const XHTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
+
+function normalizeChapterLinks(body: Element, sourceUrl?: string): void {
+  for (const anchor of Array.from(body.getElementsByTagNameNS(XHTML_NAMESPACE, "a"))) {
+    const href = anchor.getAttribute("href")?.trim();
+    if (!href) continue;
+    try {
+      const target = new URL(href, sourceUrl);
+      if (["http:", "https:", "mailto:", "tel:"].includes(target.protocol)) {
+        anchor.setAttribute("href", /^[a-z][a-z0-9+.-]*:/i.test(href) ? href : target.href);
+        continue;
+      }
+    } catch {
+      // Relative links need a known source URL; the original ID or file is not in the archive.
+    }
+    anchor.replaceWith(...Array.from(anchor.childNodes));
+  }
+}
+
+function sanitizeXhtmlContent(content: string, sourceUrl?: string): string {
+  const cleanContent = removeInvalidXmlCharacters(content);
+  const safeContent = sanitizeContent(cleanContent);
+  if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") return safeContent;
+
+  try {
+    const document = new DOMParser().parseFromString(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>${safeContent}</body></html>`,
+      "application/xml",
+    );
+    if (document.getElementsByTagName("parsererror").length > 0) throw new Error("Invalid XHTML fragment");
+    const body = document.getElementsByTagNameNS(XHTML_NAMESPACE, "body")[0];
+    if (!body) throw new Error("Missing XHTML body");
+    normalizeChapterLinks(body, sourceUrl);
+    const images = body.getElementsByTagNameNS(XHTML_NAMESPACE, "img");
+    for (const image of Array.from(images)) {
+      const imageUrl = image.getAttribute("src")?.trim() ?? "";
+      const altText = image.getAttribute("alt")?.trim() || "Image unavailable";
+      if (!imageUrl) {
+        image.replaceWith(document.createTextNode(altText));
+        continue;
+      }
+      if (/^data:/i.test(imageUrl)) {
+        image.setAttribute("src", imageUrl);
+        continue;
+      }
+      if (!/^https?:/i.test(imageUrl)) {
+        image.replaceWith(document.createTextNode(altText));
+        continue;
+      }
+      if (image.closest("a")) {
+        image.replaceWith(document.createTextNode(altText));
+        continue;
+      }
+      const link = document.createElementNS(XHTML_NAMESPACE, "a");
+      link.setAttribute("href", imageUrl);
+      link.textContent = image.getAttribute("alt")?.trim() || "Open external image";
+      image.replaceWith(link);
+    }
+    const serializer = new XMLSerializer();
+    return Array.from(body.childNodes).map((node) => serializer.serializeToString(node)).join("") || "<p>&#160;</p>";
+  } catch {
+    const plainText = cleanXmlText(cleanContent.trim());
+    return plainText ? `<p>${plainText.replace(/\r?\n/g, "<br />")}</p>` : "<p>&#160;</p>";
+  }
+}
+
+function getCoverMediaType(cover: ArrayBuffer): "image/jpeg" | "image/png" {
+  const format = inspectSafeRasterHeader(new Uint8Array(cover)).format;
+  if (format === "image/jpeg" || format === "image/png") return format;
+  throw new Error("Only validated JPEG and PNG covers can be exported.");
+}
+
+function getBookTitle(title: string): string {
+  return removeInvalidXmlCharacters(title).trim() ? title : "My FanFic Binder";
+}
+
+function getChapterTitle(chapter: Chapter, index: number): string {
+  return removeInvalidXmlCharacters(chapter.title).trim() ? chapter.title : `Chapter ${index + 1}`;
+}
+
+export async function createEpubBlob(
   chapters: Chapter[],
   metadata: BookMetadata,
   options?: ExportOptions,
@@ -13,7 +108,12 @@ export async function generateEpub(
     const zip = new JSZip();
     const date = new Date().toISOString().split(".")[0] + "Z";
     const uuid = crypto.randomUUID();
+    const bookTitle = getBookTitle(metadata.title);
+    const creatorMetadata = removeInvalidXmlCharacters(metadata.author).trim() ? `<dc:creator>${cleanXmlText(metadata.author)}</dc:creator>` : "";
     const cssContent = generateCustomCSS(options || {});
+    const coverMediaType = metadata.cover
+      ? getCoverMediaType(metadata.cover)
+      : undefined;
 
     zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
 
@@ -32,18 +132,18 @@ export async function generateEpub(
 
     let coverFilename = "";
     if (metadata.cover) {
-      coverFilename = "cover.jpg";
+      coverFilename = coverMediaType === "image/png" ? "cover.png" : "cover.jpg";
       oebps.file(coverFilename, metadata.cover);
     }
 
     chapters.forEach((chapter, index) => {
       const filename = `chapter_${index + 1}.xhtml`;
-      const safeContent = sanitizeContent(chapter.content);
-      const safeTitle = escapeXml(chapter.title);
+      const safeContent = sanitizeXhtmlContent(chapter.content, chapter.sourceUrl);
+      const safeTitle = cleanXmlText(getChapterTitle(chapter, index));
 
       const htmlContent = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
 <head>
   <title>${safeTitle}</title>
   <meta charset="UTF-8" />
@@ -59,6 +159,27 @@ export async function generateEpub(
       oebps.file(filename, htmlContent);
     });
 
+    const navEntries = chapters
+      .map((chapter, i) => `<li><a href="chapter_${i + 1}.xhtml">${cleanXmlText(getChapterTitle(chapter, i))}</a></li>`)
+      .join("\n      ");
+    const navContent = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
+<head>
+  <title>Contents - ${cleanXmlText(bookTitle)}</title>
+  <meta charset="UTF-8" />
+</head>
+<body>
+  <nav epub:type="toc" id="toc">
+    <h1>Contents</h1>
+    <ol>
+      ${navEntries}
+    </ol>
+  </nav>
+</body>
+</html>`;
+    oebps.file("nav.xhtml", navContent);
+
     const manifestItems = chapters
       .map(
         (_, i) =>
@@ -71,14 +192,14 @@ export async function generateEpub(
       .join("\n    ");
 
     const coverManifest = coverFilename
-      ? `<item id="cover-image" href="${coverFilename}" media-type="image/jpeg" properties="cover-image"/>`
+      ? `<item id="cover-image" href="${coverFilename}" media-type="${coverMediaType}" properties="cover-image"/>`
       : "";
 
     const opfContent = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookId" version="3.0">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>${escapeXml(metadata.title)}</dc:title>
-    <dc:creator>${escapeXml(metadata.author)}</dc:creator>
+    <dc:title>${cleanXmlText(bookTitle)}</dc:title>
+    ${creatorMetadata}
     <dc:language>en</dc:language>
     <dc:identifier id="BookId">urn:uuid:${uuid}</dc:identifier>
     <meta property="dcterms:modified">${date}</meta>
@@ -86,6 +207,7 @@ export async function generateEpub(
   <manifest>
     ${coverManifest}
     ${manifestItems}
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
     <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
   </manifest>
   <spine toc="ncx">
@@ -99,7 +221,7 @@ export async function generateEpub(
       .map(
         (chapter, i) => `
     <navPoint id="navPoint-${i + 1}" playOrder="${i + 1}">
-      <navLabel><text>${escapeXml(chapter.title)}</text></navLabel>
+      <navLabel><text>${cleanXmlText(getChapterTitle(chapter, i))}</text></navLabel>
       <content src="chapter_${i + 1}.xhtml"/>
     </navPoint>`,
       )
@@ -113,7 +235,7 @@ export async function generateEpub(
     <meta name="dtb:totalPageCount" content="0"/>
     <meta name="dtb:maxPageNumber" content="0"/>
   </head>
-  <docTitle><text>${escapeXml(metadata.title)}</text></docTitle>
+  <docTitle><text>${cleanXmlText(bookTitle)}</text></docTitle>
   <navMap>
     ${navPoints}
   </navMap>
@@ -121,14 +243,26 @@ export async function generateEpub(
 
     oebps.file("toc.ncx", ncxContent);
 
-    const blob = await zip.generateAsync({ type: "blob", mimeType: "application/epub+zip" });
-    saveAs(blob, `${metadata.title.replace(/[^a-z0-9]/gi, "_")}.epub`);
-
-    return true;
+    return await zip.generateAsync({ type: "blob", mimeType: "application/epub+zip" });
   } catch (error) {
     console.error("Error generating EPUB:", error);
     throw new Error("Failed to generate EPUB");
   }
+}
+
+export async function generateEpub(
+  chapters: Chapter[],
+  metadata: BookMetadata,
+  options?: ExportOptions,
+): Promise<boolean> {
+  const blob = await createEpubBlob(chapters, metadata, options);
+  try {
+    saveAs(blob, `${getBookTitle(metadata.title).replace(/[^a-z0-9]/gi, "_")}.epub`);
+  } catch (error) {
+    console.error("Error generating EPUB:", error);
+    throw new Error("Failed to generate EPUB");
+  }
+  return true;
 }
 
 export type { ExportOptions };

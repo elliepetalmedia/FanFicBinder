@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { JSDOM } from "jsdom";
 import test, { after } from "node:test";
 import {
   discoverEpubCover,
@@ -10,8 +10,6 @@ import {
 import { parseEditableEpubXml } from "../client/src/lib/epubEditablePackage";
 import { parseEpubPackage, parseSafeEpubXml, type EpubReader } from "../client/src/lib/epubPackage";
 
-const require = createRequire(import.meta.url);
-const { JSDOM } = require(process.env.FANFICBINDER_TEST_JSDOM || "jsdom");
 const { window } = new JSDOM();
 Object.assign(globalThis, { DOMParser: window.DOMParser, XMLSerializer: window.XMLSerializer, Node: window.Node });
 after(() => window.close());
@@ -66,6 +64,7 @@ function packageXml(options: FixtureOptions): string {
     <dc:identifier id="uid">urn:example:cover-test</dc:identifier>
     <dc:title id="cover-image-edited">Cover test</dc:title>
     <dc:language>en</dc:language>
+    <dc:date>2000-02-29</dc:date>
     ${legacy}${layout}
     ${isV3 ? '<opf:meta property="dcterms:modified">2024-01-01T00:00:00Z</opf:meta>' : ""}
   </opf:metadata>
@@ -153,6 +152,12 @@ test("EPUB 3 cover replacement preserves old image, package identity and a simpl
   assert.match(new XMLSerializer().serializeToString(packageAfter), /fixture keep-processing-instruction/);
   assert.equal(packageAfter.documentElement.getAttribute("xmlns:opf"), OPF);
   assert.equal(packageAfter.documentElement.getAttribute("version"), "3.0");
+  const modified = Array.from(packageAfter.getElementsByTagNameNS(OPF, "meta"))
+    .filter((element) => element.getAttribute("property") === "dcterms:modified");
+  assert.equal(modified.length, 1);
+  assert.match(modified[0].textContent ?? "", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  assert.notEqual(modified[0].textContent, "2024-01-01T00:00:00Z");
+  assert.equal(packageAfter.getElementsByTagNameNS(DC, "date")[0].textContent, "2000-02-29");
 
   const result = verifyEpubCoverMutation(source.book, source.packageDocument, packageAfter, plan, {
     beforeInterior: parseSafeEpubXml(await source.reader.read("OPS/Text/cover.xhtml")),
@@ -187,6 +192,7 @@ test("EPUB 2 addition updates only its legacy cover marker and not modified date
   const meta = Array.from(metadata.getElementsByTagNameNS(OPF, "meta"));
   assert.equal(meta.find((element) => element.getAttribute("name") === "cover")?.getAttribute("content"), plan.expected.coverId);
   assert.equal(meta.some((element) => element.getAttribute("property") === "dcterms:modified"), false);
+  assert.equal(output.getElementsByTagNameNS(DC, "date")[0].textContent, "2000-02-29");
   assert.equal(plan.summary.interior, "unchanged");
   assert.equal(plan.writes.some(({ kind }) => kind === "interior-cover-page"), false);
   assert.equal(verifyEpubCoverMutation(source.book, source.packageDocument, output, plan).valid, true);

@@ -18,8 +18,4 @@
     X-Content-Type-Options = "nosniff"
     X-Frame-Options = "DENY"
 
-# SPA fallback (prevents 404s on reload)
-[[redirects]]
-  from = "/*"
-  to = "/index.html"
-  status = 200
+# Public routes are prerendered. Netlify serves the published 404.html for unknown paths.

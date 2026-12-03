@@ -7,7 +7,42 @@
       function gtag(){dataLayer.push(arguments);}
       gtag('js', new Date());
 
-      // Keep handoff URLs and other query/fragment data out of analytics URLs.
+      // Legacy links can contain a story URL. Move it to short-lived tab storage
+      // and clean the address bar before the Google tag is loaded.
+      var legacyHandoff = new URL(window.location.href);
+      if (legacyHandoff.pathname === '/' && legacyHandoff.searchParams.has('url')) {
+        var legacyUrl = legacyHandoff.searchParams.get('url');
+        var handoffStorage;
+        try {
+          handoffStorage = window.sessionStorage;
+          handoffStorage.removeItem('fanficbinder-converter-handoff');
+        } catch {
+          window.__fanficBinderHandoffUnavailable = true;
+        }
+        try {
+          var parsedLegacyUrl = new URL(legacyUrl);
+          if (parsedLegacyUrl.protocol === 'http:' || parsedLegacyUrl.protocol === 'https:') {
+            try {
+              handoffStorage = handoffStorage || window.sessionStorage;
+              handoffStorage.setItem('fanficbinder-converter-handoff', JSON.stringify({
+                url: parsedLegacyUrl.toString(),
+                createdAt: Date.now()
+              }));
+              delete window.__fanficBinderHandoffUnavailable;
+            } catch {
+              window.__fanficBinderHandoffUnavailable = true;
+            }
+          }
+        } catch {
+          // Invalid legacy values are removed without being handed to the app.
+        }
+        legacyHandoff.searchParams.delete('url');
+        var remainingQuery = legacyHandoff.searchParams.toString();
+        var cleanPath = legacyHandoff.pathname + (remainingQuery ? '?' + remainingQuery : '') + legacyHandoff.hash;
+        window.history.replaceState(window.history.state, '', cleanPath);
+      }
+
+      // Keep query strings and fragments out of configured analytics URLs.
       function analyticsPageUrl(value) {
         if (!value) return '';
         var url = new URL(value);

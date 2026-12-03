@@ -10,7 +10,11 @@
     "start": "NODE_ENV=production node dist/index.js",
     "check": "tsc",
     "test:targeted": "tsx tests/targeted.test.ts",
-    "db:push": "drizzle-kit push"
+    "db:push": "drizzle-kit push",
+    "verify": "npm run check && npm run build && npm run test:all",
+    "test:all": "npm run test:targeted && npm run test:standalone",
+    "test:standalone": "node --import tsx --test tests/coverImage.test.ts tests/coverUpload.test.ts tests/epubArchive.test.ts tests/epubCover.test.ts tests/epubExporter.test.ts tests/epubMetadataArchive.test.ts tests/epubMetadataDom.test.ts",
+    "verify:epubcheck": "tsx tests/runEpubCheck.ts"
   },
   "notes": "removed framer motion dependency",
   "dependencies": {
@@ -61,6 +65,7 @@
     "autoprefixer": "^10.4.21",
     "drizzle-kit": "^0.31.11",
     "esbuild": "^0.25.9",
+    "jsdom": "29.1.1",
     "postcss": "^8.5.31",
     "tailwindcss": "^4.1.14",
     "tsx": "^4.20.5",

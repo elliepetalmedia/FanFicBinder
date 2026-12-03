@@ -52,14 +52,15 @@ const websiteJsonLd = {
   },
 };
 
-const softwareApplicationJsonLd = {
+const webApplicationJsonLd = {
   "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
+  "@type": "WebApplication",
   name: "FanFicBinder",
   applicationCategory: "UtilitiesApplication",
   operatingSystem: "Web",
   url: getCanonicalPageUrl("/"),
-  description: "Create EPUB files and Reader Mode HTML for offline reading, e-readers, and text-to-speech workflows.",
+  description: "A privacy-minded browser tool for converting web fiction, fanfiction, and articles into EPUB or Reader Mode HTML files.",
+  browserRequirements: "Requires a modern browser with JavaScript enabled.",
   offers: {
     "@type": "Offer",
     price: "0",
@@ -75,25 +76,6 @@ const softwareApplicationJsonLd = {
     "Reader Mode HTML export for text-to-speech workflows",
     "Sequence fetching for chapter-by-chapter navigation",
   ],
-};
-
-const webApplicationJsonLd = {
-  "@context": "https://schema.org",
-  "@type": "WebApplication",
-  name: "FanFicBinder",
-  applicationCategory: "UtilitiesApplication",
-  operatingSystem: "All",
-  url: getCanonicalPageUrl("/"),
-  description: "A privacy-minded browser tool for converting web fiction, fanfiction, and articles into EPUB or Reader Mode HTML files.",
-  browserRequirements: "Requires a modern browser with JavaScript enabled.",
-  offers: {
-    "@type": "Offer",
-    price: "0",
-    priceCurrency: "USD",
-  },
-  publisher: {
-    "@id": `${SITE_URL}/#organization`,
-  },
 };
 
 function articleJsonLd(path: string, headline: string, description: string): JsonLd {
@@ -177,7 +159,7 @@ export const seoRoutes = {
     priority: "1.0",
     ogType: "website",
     twitterCard: "summary_large_image",
-    jsonLd: [websiteJsonLd, webApplicationJsonLd, softwareApplicationJsonLd],
+    jsonLd: [websiteJsonLd, webApplicationJsonLd],
   },
   tools: {
     id: "tools",
@@ -414,7 +396,7 @@ export const seoRoutes = {
     description: "Read how FanFicBinder handles URL fetching, local storage, file generation, Google Analytics, optional Ko-fi donations, and cookies.",
     llmSummary: "Privacy page describing local storage and generation, URL fetching, Google Analytics, and optional Ko-fi donations. FanFicBinder does not display ads or require an account.",
     changefreq: "yearly",
-    lastModified: "2026-11-29",
+    lastModified: "2026-12-03",
     priority: "0.5",
     ogType: "article",
     twitterCard: "summary_large_image",

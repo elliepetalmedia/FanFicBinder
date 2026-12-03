@@ -9,6 +9,7 @@ interface MetadataPanelProps {
   bookTitle: string;
   authorName: string;
   coverPreview: string | null;
+  isCoverProcessing: boolean;
   onBookTitleChange: (value: string) => void;
   onAuthorNameChange: (value: string) => void;
   onCoverUpload: (event: ChangeEvent<HTMLInputElement>) => void;
@@ -19,6 +20,7 @@ export function MetadataPanel({
   bookTitle,
   authorName,
   coverPreview,
+  isCoverProcessing,
   onBookTitleChange,
   onAuthorNameChange,
   onCoverUpload,
@@ -74,17 +76,18 @@ export function MetadataPanel({
             <div className="border-2 border-dashed border-border rounded-lg p-6 text-center hover:bg-accent/5 transition-colors cursor-pointer relative">
               <input
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png"
                 onChange={onCoverUpload}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                 aria-label="Upload cover image"
               />
               <div className="flex flex-col items-center gap-2 text-muted-foreground pointer-events-none">
                 <ImageIcon className="w-8 h-8 opacity-50" />
-                <span className="text-xs">Upload Cover</span>
+                <span className="text-xs">Upload JPEG or PNG cover</span>
               </div>
             </div>
           )}
+          {isCoverProcessing && <p role="status" className="text-center text-xs text-muted-foreground">Checking cover image…</p>}
         </div>
       </CardContent>
     </Card>

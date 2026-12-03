@@ -3,7 +3,7 @@ import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { buildConverterHandoffUrl } from "@/lib/converterHandoff";
+import { CONVERTER_PATH, storeConverterHandoff } from "@/lib/converterHandoff";
 
 interface UrlEntryCtaProps {
   /** Short heading shown above the input. */
@@ -27,7 +27,7 @@ function isLikelyValidUrl(value: string): boolean {
 
 /**
  * Reusable story-URL entry that hands off into the homepage converter.
- * Renders no conversion logic of its own; submit navigates to `/?url=…`.
+ * Renders no conversion logic of its own; submit opens the homepage converter.
  */
 export function UrlEntryCta({
   title = "Start your conversion",
@@ -42,7 +42,11 @@ export function UrlEntryCta({
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     try {
-      navigate(buildConverterHandoffUrl(value));
+      if (!storeConverterHandoff(value)) {
+        setError("Your browser blocked temporary handoff storage. Copy the URL, open the converter, and paste it there.");
+        return;
+      }
+      navigate(CONVERTER_PATH);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Enter a valid URL.");
     }
@@ -86,7 +90,7 @@ export function UrlEntryCta({
         <p className="text-xs text-muted-foreground" aria-live="polite">
           {error ?? (showInvalid
             ? "Enter a full URL starting with http:// or https://."
-            : "The URL is carried into the main converter — nothing is fetched from this page.")}
+            : "The URL is passed to the main converter in this tab. Nothing is fetched until you start URL Fetcher.")}
         </p>
       </form>
     </div>

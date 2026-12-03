@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import { JSDOM } from "jsdom";
 import test, { after } from "node:test";
 import {
   applyEpubMetadataChanges, assertUneditedEpubMetadataPreserved, EpubMetadataError, readEpubEditableMetadata,
@@ -7,9 +7,6 @@ import {
 } from "../client/src/lib/epubMetadata";
 import { parseSafeEpubXml } from "../client/src/lib/epubPackage";
 
-// Use the repository's development DOM provider or the pinned local toolkit copy.
-const require = createRequire(import.meta.url);
-const { JSDOM } = require(process.env.FANFICBINDER_TEST_JSDOM || "jsdom");
 const { window } = new JSDOM();
 Object.assign(globalThis, { DOMParser: window.DOMParser, XMLSerializer: window.XMLSerializer });
 after(() => window.close());

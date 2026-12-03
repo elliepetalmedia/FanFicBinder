@@ -33,6 +33,7 @@ export interface PersistedChapter {
 export interface PersistedCover {
   data: ArrayBuffer;
   mimeType: string;
+  metadataStripped?: true;
 }
 
 export interface PersistedWorkImport {
@@ -65,6 +66,7 @@ export interface BinderDraft {
   outputFormat: BinderOutputFormat;
   coverImage: ArrayBuffer | null;
   coverMimeType: string;
+  coverMetadataStripped?: boolean;
   chapters: PersistedChapter[];
   ao3Import: PersistedWorkImport | null;
 }
@@ -113,10 +115,12 @@ function normalizeChapter(raw: unknown): PersistedChapter | null {
 function normalizeCover(raw: unknown): PersistedCover | null {
   if (!isRecord(raw)) return null;
   if (!(raw.data instanceof ArrayBuffer)) return null;
-  return {
+  const cover: PersistedCover = {
     data: raw.data,
     mimeType: asString(raw.mimeType, "image/jpeg"),
   };
+  if (raw.metadataStripped === true) cover.metadataStripped = true;
+  return cover;
 }
 
 function normalizeChapterRef(raw: unknown, index: number): ChapterRef | null {
@@ -170,7 +174,11 @@ export function serializeBinder(draft: BinderDraft): PersistedBinder {
     spacing: draft.spacing || BINDER_DEFAULTS.spacing,
     dropCaps: draft.dropCaps,
     outputFormat: draft.outputFormat === "reader" ? "reader" : "epub",
-    cover: draft.coverImage ? { data: draft.coverImage, mimeType: draft.coverMimeType || "image/jpeg" } : null,
+    cover: draft.coverImage ? {
+      data: draft.coverImage,
+      mimeType: draft.coverMimeType || "image/jpeg",
+      ...(draft.coverMetadataStripped ? { metadataStripped: true as const } : {}),
+    } : null,
     chapters: draft.chapters
       .map(normalizeChapter)
       .filter((chapter): chapter is PersistedChapter => chapter !== null),

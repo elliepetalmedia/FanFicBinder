@@ -34,6 +34,35 @@ The site ships prerendered public guides for:
 2. Clean the chapter content with Mozilla Readability where possible.
 3. Export the binder as EPUB or Reader Mode HTML.
 
+## Repository verification
+
+Use Node.js 20.19+, 22.13+, or 24+ and npm. The DOM tests use the locked jsdom
+development dependency.
+
+- Run a clean dependency install with `npm ci`.
+- Run `npm run verify` for type checking, the production build, all targeted
+  tests, and the standalone tests. The build must precede the artifact checks.
+- Run `npm run test:targeted` after a fresh build for the original targeted
+  suite. Use `npm run test:standalone` for the archive, image, exporter, and
+  mutation tests without rebuilding.
+
+### EPUB conformance
+
+Use a supported Java runtime. Java 21 was used for release verification. Download the ZIP from the
+[official EPUBCheck release](https://github.com/w3c/epubcheck/releases/tag/v5.4.0).
+Verify the release SHA-256, then extract the ZIP and keep its accompanying
+libraries next to the JAR. With Java on `PATH` or configured through
+`JAVA_HOME`, run:
+
+```sh
+npm run verify:epubcheck -- /path/to/epubcheck.jar
+```
+
+This command generates synthetic EPUB fixtures in a temporary directory, runs
+the official validator against every fixture, and returns failure if fixture
+generation or any validation fails. Run both `npm run verify` and the
+EPUBCheck profile for release validation.
+
 ## Tools directory and adding a tool
 
 `/tools` lists published utilities from `client/src/lib/tools.ts`. The homepage
@@ -167,7 +196,7 @@ The editor supports UTF-8 XML 1.0, with limits of 2 MiB per control XML document
 
 Files, drafts, and generated EPUBs are held in memory. Analytics accept fixed event names and a static route only. An applied-edit and generated-export event each follow successful verification. A download event records a browser request. Run archive checks with `node --import tsx --test tests/epubArchive.test.ts tests/epubMetadataArchive.test.ts` and run the production build before `npm run test:targeted` to verify discovery output.
 
-Run the DOM mutation tests with `node --import tsx --test tests/epubMetadataDom.test.ts` using a development copy of jsdom. Set `FANFICBINDER_TEST_JSDOM` to its package path when using a shared toolkit installation.
+Run the DOM mutation tests with `npm run test:standalone`. They use the locked jsdom dependency.
 
 ## EPUB Cover Changer
 

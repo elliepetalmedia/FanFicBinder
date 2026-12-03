@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { runReadingCalculatorTests } from "./readingCalculator.test";
 import { runReadingCalculatorAnalyticsTests } from "./readingCalculatorAnalytics.test";
@@ -18,7 +19,7 @@ import { runEpubPackageTests } from "./epubPackage.test";
 import { runEpubMetadataValidationTests } from "./epubMetadata.test";
 
 import { countWords, escapeXml, plainTextToChapterContent } from "../client/src/lib/chapter";
-import { buildConverterHandoffUrl, parseConverterHandoff } from "../client/src/lib/converterHandoff";
+import { CONVERTER_HANDOFF_MAX_AGE_MS, CONVERTER_HANDOFF_STORAGE_KEY, CONVERTER_PATH, consumeConverterHandoff, storeConverterHandoff } from "../client/src/lib/converterHandoff";
 import {
   appendUniqueChapter,
   BINDER_DEFAULTS,
@@ -57,6 +58,7 @@ import {
 } from "../shared/proxy-fetch";
 import { createHandler } from "../functions/proxy.js";
 import { getCanonicalPageUrl, getCanonicalPath } from "../client/src/lib/publicUrls";
+import { applyNotFoundSeo, applySeoRoute } from "../client/src/hooks/useSEO";
 import { tools, featuredAdditionalTools } from "../client/src/lib/tools";
 import {
   buildLlmsFullTxt,
@@ -398,20 +400,46 @@ function testHomeHeadingSemantics() {
 
 function testConverterHandoff() {
   const workUrl = "https://archiveofourown.org/works/12345/chapters/67890";
-  assert.equal(buildConverterHandoffUrl(workUrl), `/?url=${encodeURIComponent(workUrl)}`);
+  const trickyUrl = "https://example.com/a?b=c&d=e#frag";
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => { values.delete(key); },
+  };
 
-  const tricky = "https://example.com/a?b=c&d=e#frag";
-  assert.equal(parseConverterHandoff(`?url=${encodeURIComponent(tricky)}`), new URL(tricky).toString());
-  assert.equal(parseConverterHandoff(buildConverterHandoffUrl(workUrl).slice(1)), workUrl);
+  assert.equal(CONVERTER_PATH, "/");
+  assert.equal(storeConverterHandoff(workUrl, storage, 1_000), true);
+  assert.deepEqual(JSON.parse(values.get(CONVERTER_HANDOFF_STORAGE_KEY) ?? "null"), {
+    url: workUrl,
+    createdAt: 1_000,
+  });
+  assert.equal(consumeConverterHandoff(storage, 2_000), workUrl);
+  assert.equal(values.has(CONVERTER_HANDOFF_STORAGE_KEY), false, "A handoff is removed on consumption");
+  assert.equal(consumeConverterHandoff(storage, 2_001), null, "A handoff can be consumed only once");
 
-  assert.equal(parseConverterHandoff(""), null);
-  assert.equal(parseConverterHandoff("?other=1"), null);
-  assert.equal(parseConverterHandoff("?url=not%20a%20url"), null);
-  assert.equal(parseConverterHandoff(`?url=${encodeURIComponent("ftp://example.com/x")}`), null);
+  assert.equal(storeConverterHandoff(trickyUrl, storage, 10_000), true);
+  assert.equal(consumeConverterHandoff(storage, 10_001), new URL(trickyUrl).toString());
 
-  assert.throws(() => buildConverterHandoffUrl("ftp://example.com/x"), /http/);
-  assert.throws(() => buildConverterHandoffUrl("not a url"), /http/);
-  assert.throws(() => buildConverterHandoffUrl(""), /http/);
+  values.set(CONVERTER_HANDOFF_STORAGE_KEY, JSON.stringify({ url: workUrl, createdAt: 1_000 }));
+  assert.equal(consumeConverterHandoff(storage, 1_000 + CONVERTER_HANDOFF_MAX_AGE_MS), null, "Expired handoffs are rejected and cleared");
+  assert.equal(values.has(CONVERTER_HANDOFF_STORAGE_KEY), false);
+  values.set(CONVERTER_HANDOFF_STORAGE_KEY, JSON.stringify({ url: workUrl, createdAt: 20_000 }));
+  assert.equal(consumeConverterHandoff(storage, 19_999), null, "Future-dated handoffs are rejected");
+  values.set(CONVERTER_HANDOFF_STORAGE_KEY, "not-json");
+  assert.equal(consumeConverterHandoff(storage, 20_000), null, "Malformed handoffs are rejected");
+
+  const unavailableStorage = {
+    getItem: () => { throw new Error("Storage unavailable"); },
+    setItem: () => { throw new Error("Storage unavailable"); },
+    removeItem: () => { throw new Error("Storage unavailable"); },
+  };
+  assert.equal(storeConverterHandoff(workUrl, unavailableStorage), false);
+  assert.equal(consumeConverterHandoff(unavailableStorage), null);
+
+  assert.throws(() => storeConverterHandoff("ftp://example.com/x", storage), /http/);
+  assert.throws(() => storeConverterHandoff("not a url", storage), /http/);
+  assert.throws(() => storeConverterHandoff("", storage), /http/);
 }
 
 function testGuideConverterCtas() {
@@ -742,31 +770,153 @@ async function testPersistenceUnavailableFallback() {
 function testAnalyticsUrlPrivacy(html: string) {
   const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script, "Analytics initialization must exist");
-  assert.ok(html.indexOf(script) < html.indexOf('src="https://www.googletagmanager.com/gtag/js'), "Queue sanitized configuration before loading the Google tag");
-  const handoff = buildConverterHandoffUrl("https://example.com/story?chapter=2");
-  for (const currentUrl of [
-    `https://fanficbinder.com${handoff}&q=private#fragment`,
-    "https://fanficbinder.com/guides?q=private#fragment",
-  ]) {
-    for (const referrer of ["", "https://example.org/guide?q=private#fragment", `https://fanficbinder.com${handoff}`]) {
-      const location = new URL(currentUrl);
-      const originalUrl = location.href;
-      const context = { location, document: { referrer }, URL, window: undefined as unknown, dataLayer: undefined as IArguments[] | undefined };
-      context.window = context;
-      runInNewContext(script, context);
-      assert.ok(context.dataLayer);
-      const calls = Array.from(context.dataLayer, (args) => Array.from(args) as unknown[]);
-      assert.deepEqual(calls.map((call) => call[0]), ["js", "config"], "Keep one automatic pageview initialization");
-      assert.equal(calls[1][1], "G-JSR0ENQPEY");
-      const config = calls[1][2] as Record<string, unknown>;
-      assert.equal(config.page_location, location.origin + location.pathname);
-      assert.equal(config.page_referrer, referrer ? new URL(referrer).origin + new URL(referrer).pathname : "");
-      assert.equal(location.href, originalUrl, "Analytics must not change the converter handoff URL");
-      if (location.pathname === "/") {
-        assert.equal(parseConverterHandoff(location.search), "https://example.com/story?chapter=2");
-      }
+  assert.ok(html.indexOf(script) < html.indexOf('src="https://www.googletagmanager.com/gtag/js'), "Clean legacy URLs before loading the Google tag");
+  assert.ok(script.indexOf("history.replaceState") < script.indexOf("gtag('config'"), "Clean legacy URLs before configuring analytics");
+
+  const storyUrl = "https://example.com/story?chapter=2#part";
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => { values.delete(key); },
+  };
+  const scenarios: Array<{
+    currentUrl: string;
+    referrer: string;
+    expectedPath: string | null;
+    expectedHandoff: string | null;
+    priorHandoff: boolean;
+  }> = [
+    {
+      currentUrl: `https://fanficbinder.com/?url=${encodeURIComponent(storyUrl)}&keep=public#fragment`,
+      referrer: "https://example.org/guide?q=private#fragment",
+      expectedPath: "/?keep=public#fragment",
+      expectedHandoff: storyUrl,
+      priorHandoff: false,
+    },
+    {
+      currentUrl: "https://fanficbinder.com/guides?q=private#fragment",
+      referrer: `https://fanficbinder.com/?url=${encodeURIComponent(storyUrl)}`,
+      expectedPath: null,
+      expectedHandoff: null,
+      priorHandoff: false,
+    },
+    {
+      currentUrl: "https://fanficbinder.com/?url=ftp%3A%2F%2Fexample.com%2Fx&keep=1#chapter",
+      referrer: "",
+      expectedPath: "/?keep=1#chapter",
+      expectedHandoff: null,
+      priorHandoff: true,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    values.clear();
+    if (scenario.priorHandoff) values.set(CONVERTER_HANDOFF_STORAGE_KEY, JSON.stringify({ url: storyUrl, createdAt: Date.now() }));
+    let replacedUrl: string | null = null;
+    const context = {
+      location: new URL(scenario.currentUrl),
+      history: {
+        state: { existing: true },
+        replaceState(_state: unknown, _title: string, nextUrl: string) {
+          replacedUrl = nextUrl;
+          context.location = new URL(nextUrl, context.location.origin);
+        },
+      },
+      sessionStorage: storage,
+      document: { referrer: scenario.referrer },
+      URL,
+      window: undefined as unknown,
+      dataLayer: undefined as IArguments[] | undefined,
+    };
+    context.window = context;
+    runInNewContext(script, context);
+
+    assert.ok(context.dataLayer);
+    const calls = Array.from(context.dataLayer, (args) => Array.from(args) as unknown[]);
+    assert.deepEqual(calls.map((call) => call[0]), ["js", "config"], "Legacy cleanup must not add a duplicate analytics page view");
+    assert.equal(calls[1][1], "G-JSR0ENQPEY");
+    const config = calls[1][2] as Record<string, unknown>;
+    assert.equal(config.page_location, context.location.origin + context.location.pathname);
+    assert.equal(config.page_referrer, scenario.referrer ? new URL(scenario.referrer).origin + new URL(scenario.referrer).pathname : "");
+    assert.doesNotMatch(JSON.stringify(calls), /example\.com\/story|chapter=2/, "Analytics queue must not contain the handed-off story URL");
+    assert.equal(replacedUrl, scenario.expectedPath, "Legacy cleanup preserves unrelated query values and the fragment");
+
+    if (scenario.expectedHandoff) {
+      assert.equal(context.location.searchParams.has("url"), false, "The story URL is removed from the visible URL before analytics config");
+      assert.equal(consumeConverterHandoff(storage), scenario.expectedHandoff, "A valid legacy link is preserved for the homepage");
+    } else {
+      assert.equal(values.has(CONVERTER_HANDOFF_STORAGE_KEY), false, "Invalid legacy values clear any older handoff and are not stored");
     }
   }
+
+  const unavailableStorage = {
+    getItem: () => null,
+    setItem: () => { throw new Error("Storage unavailable"); },
+    removeItem: () => { throw new Error("Storage unavailable"); },
+  };
+  const failedLocation = new URL(`https://fanficbinder.com/?url=${encodeURIComponent(storyUrl)}`);
+  const failedContext = {
+    location: failedLocation,
+    history: { state: null, replaceState(_state: unknown, _title: string, nextUrl: string) { failedContext.location = new URL(nextUrl, failedContext.location.origin); } },
+    sessionStorage: unavailableStorage,
+    document: { referrer: "" },
+    URL,
+    window: undefined as unknown,
+    dataLayer: undefined as IArguments[] | undefined,
+    __fanficBinderHandoffUnavailable: false,
+  };
+  failedContext.window = failedContext;
+  runInNewContext(script, failedContext);
+  assert.equal(failedContext.location.search, "", "Legacy story URL is removed even when storage is blocked");
+  assert.equal(failedContext.__fanficBinderHandoffUnavailable, true, "The app can explain that the legacy URL was not carried over");
+}
+
+function testNotFoundSeo() {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom") as {
+    JSDOM: new (markup: string) => { window: { document: Document } };
+  };
+  const dom = new JSDOM(`<!doctype html><html><head>
+    <title>FanFicBinder home</title>
+    <meta name="description" content="Homepage description" />
+    <meta name="robots" content="index, follow" />
+    <meta property="og:url" content="https://fanficbinder.com/" />
+    <meta property="og:type" content="article" />
+    <meta property="og:image" content="https://fanficbinder.com/old-image.png" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Old page title" />
+    <meta name="twitter:description" content="Old page description" />
+    <meta name="twitter:image" content="https://fanficbinder.com/old-image.png" />
+    <link rel="canonical" href="https://fanficbinder.com/" />
+    <script type="application/ld+json" data-route-json-ld="true">{"@type":"WebPage"}</script>
+  </head><body></body></html>`);
+  const document = dom.window.document;
+  const cleanup = applyNotFoundSeo(document);
+
+  assert.equal(document.title, "Page not found | FanFicBinder");
+  assert.equal(document.querySelector('meta[name="robots"]')?.getAttribute("content"), "noindex, follow");
+  assert.equal(document.querySelector('link[rel="canonical"]'), null);
+  assert.equal(document.querySelector('meta[property="og:url"]'), null);
+  assert.equal(document.querySelector('meta[property="og:type"]')?.getAttribute("content"), "website");
+  assert.equal(document.querySelector('meta[property="og:image"]')?.getAttribute("content"), "https://fanficbinder.com/opengraph.jpg");
+  assert.equal(document.querySelector('meta[name="twitter:card"]')?.getAttribute("content"), "summary_large_image");
+  assert.equal(document.querySelector('meta[name="twitter:title"]')?.getAttribute("content"), "Page not found | FanFicBinder");
+  assert.equal(document.querySelector('meta[name="twitter:description"]')?.getAttribute("content"), "That page could not be found. Browse the FanFicBinder tools, FAQ, or guides.");
+  assert.equal(document.querySelector('meta[name="twitter:image"]')?.getAttribute("content"), "https://fanficbinder.com/opengraph.jpg");
+  assert.equal(document.querySelector('script[data-route-json-ld="true"]'), null);
+  assert.equal(document.querySelector('meta[name="description"]')?.getAttribute("content"), "That page could not be found. Browse the FanFicBinder tools, FAQ, or guides.");
+
+  cleanup();
+  assert.equal(document.querySelector('meta[name="robots"]')?.getAttribute("content"), "index, follow", "Unmounting the not-found route must restore the previous robots directive");
+
+  applySeoRoute(document, seoRoutes.faq);
+  assert.equal(document.title, seoRoutes.faq.title);
+  assert.equal(document.querySelector('link[rel="canonical"]')?.getAttribute("href"), getCanonicalUrl(seoRoutes.faq));
+  assert.equal(document.querySelector('meta[property="og:url"]')?.getAttribute("content"), getCanonicalUrl(seoRoutes.faq));
+  assert.equal(document.querySelector('meta[name="robots"]')?.getAttribute("content"), "index, follow");
+  const faqSchema = JSON.parse(document.querySelector('script[data-route-json-ld="true"]')?.textContent ?? "[]");
+  assert.ok(faqSchema.some((entity: { "@type": string }) => entity["@type"] === "FAQPage"));
+  assert.ok(faqSchema.some((entity: { url?: string }) => entity.url === "https://fanficbinder.com/faq/"));
 }
 
 function testPrerenderOutput() {
@@ -842,6 +992,12 @@ function testPublicDiscoveryCoverage() {
   const lastmods = Array.from(sitemap.matchAll(/<lastmod>(.*?)<\/lastmod>/g)).map((match) => match[1]);
   const routes = Object.values(seoRoutes);
   const internalPaths = routes.map(({ path }) => path).sort();
+  const staticNotFound = fs.readFileSync(path.join(repoRoot, "dist/public/404.html"), "utf8");
+  assert.match(staticNotFound, /<meta name="robots" content="noindex, follow"\s*\/>/);
+  assert.doesNotMatch(staticNotFound, /rel="canonical"|property="og:url"|application\/ld\+json/i);
+  assert.match(staticNotFound, /href="\/faq\/"/);
+  const hostingConfig = fs.readFileSync(path.join(repoRoot, "netlify.toml"), "utf8");
+  assert.doesNotMatch(hostingConfig, /from\s*=\s*"\/\*"[\s\S]*?to\s*=\s*"\/index\.html"[\s\S]*?status\s*=\s*200/);
   for (const filename of ["App.tsx", "PrerenderApp.tsx"]) {
     const source = fs.readFileSync(path.join(repoRoot, "client/src", filename), "utf8");
     const registered = [...source.matchAll(/<Route path="([^"]+)"/g)].map((match) => match[1]);
@@ -871,6 +1027,14 @@ function testPublicDiscoveryCoverage() {
     const entities = JSON.parse(markup) as Array<Record<string, unknown>>;
     const page = entities.find((entity) => entity["@type"] === "WebPage" || entity["@type"] === "CollectionPage");
     assert.equal(page?.url, expected);
+    if (route.path === "/") {
+      const applications = entities.filter((entity) => entity["@type"] === "SoftwareApplication" || entity["@type"] === "WebApplication");
+      assert.equal(applications.length, 1, "The homepage should describe one application entity");
+      assert.equal(applications[0]["@type"], "WebApplication");
+      assert.equal((applications[0].offers as Record<string, unknown>).price, "0");
+      assert.equal("review" in applications[0], false);
+      assert.equal("aggregateRating" in applications[0], false);
+    }
     for (const entity of entities) {
       if (entity["@type"] === "Article" || entity["@type"] === "HowTo") {
         assert.equal(entity.mainEntityOfPage, expected);
@@ -1198,6 +1362,7 @@ testGuideConverterCtas();
 testRelatedGuideRoutes();
 testCorrectedGuideClaims();
 testHomeHeadingSemantics();
+testNotFoundSeo();
 testPrerenderOutput();
 testCanonicalPublicUrls();
 testPublicDiscoveryCoverage();

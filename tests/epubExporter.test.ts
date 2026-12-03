@@ -1,0 +1,227 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import test, { after } from "node:test";
+import { fileURLToPath } from "node:url";
+import JSZip from "jszip";
+import { JSDOM } from "jsdom";
+import { createEpubBlob } from "../client/src/lib/exporters/epub";
+import { openEpubArchive } from "../client/src/lib/epubArchive";
+import { inspectEpubContent, inspectSafeRasterHeader } from "../client/src/lib/epubContent";
+import { parseEpubPackage } from "../client/src/lib/epubPackage";
+import type { BookMetadata, Chapter } from "../client/src/lib/chapter";
+import { createEpub3InspectorFixture } from "./fixtures/epubInspectorFixtures";
+import { changeCover, editTitle } from "./fixtures/exportedEpubWorkflows";
+
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
+const EPUB_NS = "http://www.idpf.org/2007/ops";
+const OPF_NS = "http://www.idpf.org/2007/opf";
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const dom = new JSDOM("", { contentType: "text/html" });
+const previousDOMParser = Object.getOwnPropertyDescriptor(globalThis, "DOMParser");
+const previousXMLSerializer = Object.getOwnPropertyDescriptor(globalThis, "XMLSerializer");
+const previousNode = Object.getOwnPropertyDescriptor(globalThis, "Node");
+Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: dom.window.DOMParser });
+Object.defineProperty(globalThis, "XMLSerializer", { configurable: true, value: dom.window.XMLSerializer });
+Object.defineProperty(globalThis, "Node", { configurable: true, value: dom.window.Node });
+
+after(() => {
+  if (previousDOMParser) Object.defineProperty(globalThis, "DOMParser", previousDOMParser);
+  else Reflect.deleteProperty(globalThis, "DOMParser");
+  if (previousXMLSerializer) Object.defineProperty(globalThis, "XMLSerializer", previousXMLSerializer);
+  else Reflect.deleteProperty(globalThis, "XMLSerializer");
+  if (previousNode) Object.defineProperty(globalThis, "Node", previousNode);
+  else Reflect.deleteProperty(globalThis, "Node");
+  dom.window.close();
+});
+
+function parseXml(source: string, pathName: string): Document {
+  const document = new dom.window.DOMParser().parseFromString(source, "application/xml");
+  assert.equal(document.getElementsByTagName("parsererror").length, 0, `${pathName} must be well-formed XML`);
+  return document as unknown as Document;
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.slice().buffer as ArrayBuffer;
+}
+
+async function readPngFixture(): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(await createEpub3InspectorFixture());
+  const image = zip.file("OPS/Images/cover.png");
+  assert.ok(image, "the shared EPUB fixture should include a PNG image");
+  return image.async("uint8array");
+}
+
+test("generated EPUB bytes contain matching EPUB 3 navigation, NCX, spine order, and valid metadata", async () => {
+  const chapters: Chapter[] = [
+    { id: "first", title: "Same title & <café>", content: "<p>First chapter — 日本語 and XML-safe text.</p><img src=\"https://images.example.test/art.jpg?key=one&amp;view=full\" alt=\"Café illustration\" />", wordCount: 7 },
+    { id: "second", title: "Same title & <café>", content: "<p>Second chapter with an invalid control \u0001 removed.</p>", wordCount: 7 },
+  ];
+  const metadata: BookMetadata = { title: "A <Book> & Friends", author: "Zoë & 太郎" };
+  const blob = await createEpubBlob(chapters, metadata, { spacing: "1.2; }</style><script>bad" });
+  const reader = await openEpubArchive(blob);
+  const book = await parseEpubPackage(reader);
+
+  assert.equal(book.version, "3.0");
+  assert.deepEqual(book.spine.map((item) => item.path), ["OEBPS/chapter_1.xhtml", "OEBPS/chapter_2.xhtml"]);
+  assert.equal(book.warnings.some((warning) => /missing archive resource|missing item/.test(warning)), false);
+
+  const packageDocument = parseXml(new TextDecoder().decode(await reader.read("OEBPS/content.opf")), "content.opf");
+  const navItems = Array.from(packageDocument.getElementsByTagNameNS(OPF_NS, "item"))
+    .filter((item) => item.getAttribute("properties")?.split(/\s+/).includes("nav"));
+  assert.equal(navItems.length, 1);
+  assert.equal(navItems[0].getAttribute("href"), "nav.xhtml");
+  assert.equal(navItems[0].getAttribute("media-type"), "application/xhtml+xml");
+
+  const navDocument = parseXml(new TextDecoder().decode(await reader.read("OEBPS/nav.xhtml")), "nav.xhtml");
+  const toc = navDocument.getElementsByTagNameNS(XHTML_NS, "nav")[0];
+  assert.ok(toc);
+  assert.equal(toc.getAttributeNS(EPUB_NS, "type"), "toc");
+  assert.equal(navDocument.documentElement.getAttribute("lang"), "en");
+  assert.equal(navDocument.documentElement.getAttribute("xml:lang"), "en");
+  const navLinks = Array.from(toc.getElementsByTagNameNS(XHTML_NS, "a"));
+  assert.deepEqual(navLinks.map((link) => link.getAttribute("href")), ["chapter_1.xhtml", "chapter_2.xhtml"]);
+  assert.deepEqual(navLinks.map((link) => link.textContent), chapters.map((chapter) => chapter.title));
+  const firstChapter = parseXml(new TextDecoder().decode(await reader.read("OEBPS/chapter_1.xhtml")), "chapter_1.xhtml");
+  const remoteImageFallback = firstChapter.getElementsByTagNameNS(XHTML_NS, "a")[0];
+  assert.equal(remoteImageFallback?.getAttribute("href"), "https://images.example.test/art.jpg?key=one&view=full");
+  assert.equal(remoteImageFallback?.textContent, "Café illustration");
+  assert.equal(firstChapter.getElementsByTagNameNS(XHTML_NS, "img").length, 0);
+
+  const ncxDocument = parseXml(new TextDecoder().decode(await reader.read("OEBPS/toc.ncx")), "toc.ncx");
+  const ncxLinks = Array.from(ncxDocument.getElementsByTagNameNS("http://www.daisy.org/z3986/2005/ncx/", "content"));
+  assert.deepEqual(ncxLinks.map((link) => link.getAttribute("src")), navLinks.map((link) => link.getAttribute("href")));
+
+  const modified = packageDocument.getElementsByTagNameNS(OPF_NS, "meta");
+  const timestamp = Array.from(modified).find((element) => element.getAttribute("property") === "dcterms:modified")?.textContent;
+  assert.match(timestamp ?? "", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  assert.ok(Number.isFinite(Date.parse(timestamp ?? "")));
+
+  for (const chapterPath of ["OEBPS/chapter_1.xhtml", "OEBPS/chapter_2.xhtml"]) {
+    const chapterDocument = parseXml(new TextDecoder().decode(await reader.read(chapterPath)), chapterPath);
+    assert.equal(chapterDocument.documentElement.namespaceURI, XHTML_NS);
+    assert.equal(chapterDocument.documentElement.getElementsByTagNameNS(XHTML_NS, "p").length, 1);
+    const style = chapterDocument.getElementsByTagNameNS(XHTML_NS, "style")[0];
+    assert.ok(style?.textContent?.includes("line-height: 1.6;"));
+    assert.equal(style?.getElementsByTagNameNS(XHTML_NS, "script").length ?? 0, 0);
+  }
+
+  const inspection = await inspectEpubContent(reader, book);
+  assert.equal(inspection.documents.length, 2);
+  assert.ok(inspection.words !== null && inspection.words > 0);
+
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(view.getUint32(0, true), 0x04034b50, "mimetype should be the first local ZIP entry");
+  assert.equal(view.getUint16(8, true), 0, "mimetype should be stored without compression");
+  assert.equal(view.getUint16(6, true) & 0x09, 0, "mimetype has no encryption or data descriptor");
+  const filenameLength = view.getUint16(26, true);
+  const extraLength = view.getUint16(28, true);
+  const firstName = new TextDecoder().decode(bytes.subarray(30, 30 + filenameLength));
+  assert.equal(firstName, "mimetype");
+  assert.equal(extraLength, 0, "no extra fields on the physical mimetype header");
+  const mimeStart = 30 + filenameLength + extraLength;
+  assert.equal(new TextDecoder().decode(bytes.subarray(mimeStart, mimeStart + 20)), "application/epub+zip");
+});
+
+test("cover bytes determine the EPUB resource extension and manifest media type", async () => {
+  const [png, jpeg] = await Promise.all([
+    readPngFixture(),
+    readFile(path.join(repoRoot, "client", "public", "opengraph.jpg")),
+  ]);
+  const cases = [
+    { bytes: new Uint8Array(jpeg), declared: "image/png", file: "cover.jpg", mediaType: "image/jpeg" },
+    { bytes: png, declared: "image/jpeg", file: "cover.png", mediaType: "image/png" },
+  ] as const;
+
+  for (const cover of cases) {
+    const metadata = {
+      title: "Cover fixture",
+      author: "Test author",
+      cover: toArrayBuffer(cover.bytes),
+      coverMimeType: cover.declared,
+    } as BookMetadata;
+    const blob = await createEpubBlob([
+      { id: "chapter", title: "Chapter", content: "<p>One simple chapter.</p>", wordCount: 3 },
+    ], metadata);
+    const reader = await openEpubArchive(blob);
+    const book = await parseEpubPackage(reader);
+    const coverItem = book.manifest.find((item) => item.properties.includes("cover-image"));
+    assert.ok(coverItem);
+    assert.equal(coverItem.href, cover.file);
+    assert.equal(coverItem.mediaType, cover.mediaType);
+    assert.deepEqual(await reader.read(`OEBPS/${cover.file}`), cover.bytes);
+  }
+});
+
+test("generated publications survive metadata and cover edits in both orders", async () => {
+  const png = await readPngFixture();
+  const jpeg = new Uint8Array(await readFile(path.join(repoRoot, "client", "public", "opengraph.jpg")));
+  const dimensions = inspectSafeRasterHeader(jpeg);
+  const base = await createEpubBlob([
+    { id: "chapter", title: "The opening", content: "<p>Four words,<br> and more. 日本語。</p>", wordCount: 7 },
+  ], { title: "Original", author: "Example Author", cover: toArrayBuffer(png) });
+  const original = await openEpubArchive(base);
+  const originalBook = await parseEpubPackage(original);
+  const metadataFirst = await editTitle(base, "Edited & reopened");
+  const coverFirst = await changeCover(base, jpeg, "image/jpeg", dimensions.width, dimensions.height);
+  const addToUncovered = await createEpubBlob([
+    { id: "chapter", title: "The opening", content: "<p>Another uncovered chapter.</p>", wordCount: 4 },
+  ], { title: "No cover", author: "Example Author" });
+  const withNewCover = await changeCover(addToUncovered, png, "image/png", 80, 120);
+  const coveredReader = await openEpubArchive(withNewCover);
+  const coveredBook = await parseEpubPackage(coveredReader);
+  assert.equal(coveredBook.cover?.mediaType, "image/png");
+  assert.deepEqual(await coveredReader.read(coveredBook.cover!.path!), png);
+
+  const editedBlobs = [
+    metadataFirst, coverFirst,
+    await changeCover(metadataFirst, jpeg, "image/jpeg", dimensions.width, dimensions.height),
+    await editTitle(coverFirst, "Edited & reopened"),
+  ];
+  for (const [index, output] of editedBlobs.entries()) {
+    const reader = await openEpubArchive(output);
+    const book = await parseEpubPackage(reader);
+    assert.equal(book.metadata.titles[0], index === 1 ? "Original" : "Edited & reopened");
+    assert.deepEqual(book.metadata.identifiers, originalBook.metadata.identifiers);
+    assert.equal(book.navigation.source, "epub3-nav");
+    assert.equal(book.navigation.items.length, 1);
+    const content = await inspectEpubContent(reader, book);
+    assert.equal(content.partial, false);
+    assert.ok(content.words !== null && content.words > 0);
+    const cover = book.cover!;
+    const coverBytes = await reader.read(cover.path!);
+    assert.deepEqual(coverBytes, index === 0 ? png : jpeg);
+    assert.equal(cover.mediaType, index === 0 ? "image/png" : "image/jpeg");
+    assert.deepEqual(inspectSafeRasterHeader(coverBytes), index === 0
+      ? { format: "image/png", width: 80, height: 120 } : dimensions);
+    for (const entry of original.paths.filter((item) => item !== originalBook.packagePath)) {
+      assert.deepEqual(await reader.read(entry), await original.read(entry), entry + " changed");
+    }
+  }
+});
+
+test("resolves imported links, keeps the outer anchor around images, and preserves chapter formatting", async () => {
+  const generated = await createEpubBlob([
+    { id: "one", title: "Heading", sourceUrl: "https://example.invalid/work/chapter",
+      content: '<p><em>First&nbsp;line</em><br><a href="/work">Index</a>' +
+        '<a href="#section"><span><img src="https://example.invalid/image.png" alt="Panel"></span></a></p>',
+      wordCount: 4 },
+    { id: "two", title: "Second", content: '<p><a href="./unavailable"><strong>Label remains</strong></a>.</p>', wordCount: 2 },
+  ], { title: "Example", author: "Author" }, { spacing: "1.8", font: "sans", dropCaps: true });
+  const reader = await openEpubArchive(generated);
+  const decode = (data: Uint8Array) => new TextDecoder().decode(data);
+  const first = parseXml(decode(await reader.read("OEBPS/chapter_1.xhtml")), "first chapter");
+  const second = parseXml(decode(await reader.read("OEBPS/chapter_2.xhtml")), "second chapter");
+  const links = [...first.getElementsByTagNameNS(XHTML_NS, "a")];
+  assert.deepEqual(links.map((link) => link.getAttribute("href")), [
+    "https://example.invalid/work", "https://example.invalid/work/chapter#section",
+  ]);
+  assert.equal(links[1].textContent, "Panel");
+  assert.equal(first.getElementsByTagNameNS(XHTML_NS, "img").length, 0);
+  assert.equal(first.getElementsByTagNameNS(XHTML_NS, "em")[0].textContent, "First\u00a0line");
+  assert.equal(first.getElementsByTagNameNS(XHTML_NS, "br").length, 1);
+  assert.equal(second.getElementsByTagNameNS(XHTML_NS, "a").length, 0);
+  assert.equal(second.getElementsByTagNameNS(XHTML_NS, "strong")[0].textContent, "Label remains");
+  assert.match(first.getElementsByTagNameNS(XHTML_NS, "style")[0].textContent ?? "", /line-height: 1\.8;/);
+});

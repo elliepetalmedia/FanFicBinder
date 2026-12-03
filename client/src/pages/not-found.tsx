@@ -1,7 +1,9 @@
 import { Link } from "wouter";
 import { PublicPageShell, PublicSection } from "@/components/public/PublicPageShell";
+import { useNotFoundSEO } from "@/hooks/useSEO";
 
 export default function NotFound() {
+  useNotFoundSEO();
   return (
     <PublicPageShell
       eyebrow="Not Found"
