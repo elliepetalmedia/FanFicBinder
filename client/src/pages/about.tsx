@@ -27,16 +27,16 @@ export default function About() {
           EPUB and Reader Mode HTML generation happen in your browser. The first-party proxy is used only when you ask FanFicBinder to fetch a URL, and the binder content is not stored as an account, library, or database record.
         </p>
         <p>
-          For details about analytics, donations, URL fetching, and cookies, read the <Link href="/privacy" className="text-primary hover:text-primary/80">Privacy Policy</Link>.
+          For details about analytics, donations, URL fetching, and cookies, read the <Link href="/privacy/" className="text-primary hover:text-primary/80">Privacy Policy</Link>.
         </p>
       </PublicSection>
 
       <PublicSection title="Where to start">
         <p>
-          Open the <Link href="/" className="text-primary hover:text-primary/80">binder tool</Link> to add chapters, or read the <Link href="/guides/web-fiction-to-epub" className="text-primary hover:text-primary/80">web fiction to EPUB guide</Link> for a step-by-step workflow.
+          Open the <Link href="/" className="text-primary hover:text-primary/80">binder tool</Link> to add chapters, or read the <Link href="/guides/web-fiction-to-epub/" className="text-primary hover:text-primary/80">web fiction to EPUB guide</Link> for a step-by-step workflow.
         </p>
         <p>
-          If you are comparing workflows, start from the <Link href="/guides" className="text-primary hover:text-primary/80">guides hub</Link> to choose the closest match for your source site, device, or troubleshooting case.
+          If you are comparing workflows, start from the <Link href="/guides/" className="text-primary hover:text-primary/80">guides hub</Link> to choose the closest match for your source site, device, or troubleshooting case.
         </p>
       </PublicSection>
     </PublicPageShell>

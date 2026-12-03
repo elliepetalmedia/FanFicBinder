@@ -31,7 +31,7 @@ export default function WhenUrlFetchingFailsGuide() {
 
       <PublicSection title="Clean fallback">
         <p>
-          The reliable fallback is <Link href="/guides/manual-entry-for-blocked-sites" className="text-primary hover:text-primary/80">Manual Entry</Link>. Copy the chapter text from your browser, save it as a custom chapter, and continue building the binder without trying to outsmart the source site.
+          The reliable fallback is <Link href="/guides/manual-entry-for-blocked-sites/" className="text-primary hover:text-primary/80">Manual Entry</Link>. Copy the chapter text from your browser, save it as a custom chapter, and continue building the binder without trying to outsmart the source site.
         </p>
       </PublicSection>
 

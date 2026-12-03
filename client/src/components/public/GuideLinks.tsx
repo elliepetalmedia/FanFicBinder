@@ -1,3 +1,4 @@
+import { getCanonicalPath } from "@/lib/publicUrls";
 import { Link } from "wouter";
 import { getRelatedGuideRoutes } from "@/lib/seo";
 
@@ -12,7 +13,7 @@ export function GuideLinks({ currentPath }: { currentPath?: string }) {
     <nav aria-label="Related guides" className="border border-border rounded-lg p-4 bg-card/50">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-bold text-foreground">Related guides</p>
-        <Link href="/guides" className="text-sm text-primary hover:text-primary/80">
+        <Link href="/guides/" className="text-sm text-primary hover:text-primary/80">
           Browse all guides
         </Link>
       </div>
@@ -20,7 +21,7 @@ export function GuideLinks({ currentPath }: { currentPath?: string }) {
         {guideLinks.map((guide) => (
           <Link
             key={guide.path}
-            href={guide.path}
+            href={getCanonicalPath(guide.path)}
             className="text-sm rounded-md border px-3 py-2 transition-colors border-border text-muted-foreground hover:text-primary hover:border-primary/60"
           >
             {guide.navLabel}

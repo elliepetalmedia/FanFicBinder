@@ -22,7 +22,7 @@ export default function ReaderModeHtmlGuide() {
           EPUB is usually better for Kindle, Kobo, and Apple Books libraries. Reader Mode HTML is usually better for Edge Read Aloud, Safari Listen to Page, and apps that import plain web documents.
         </p>
         <p>
-          If your main question is whether to read or listen offline, compare this format with the broader <Link href="/guides/read-fanfiction-offline" className="text-primary hover:text-primary/80">read fanfiction offline</Link> workflow.
+          If your main question is whether to read or listen offline, compare this format with the broader <Link href="/guides/read-fanfiction-offline/" className="text-primary hover:text-primary/80">read fanfiction offline</Link> workflow.
         </p>
       </PublicSection>
 
@@ -46,7 +46,7 @@ export default function ReaderModeHtmlGuide() {
 
       <PublicSection title="Privacy and offline use">
         <p>
-          FanFicBinder creates the Reader Mode file in your browser. URL fetching only retrieves pages you request, and manual content stays in your local binder. Read the <Link href="/privacy" className="text-primary hover:text-primary/80">Privacy Policy</Link> for more detail.
+          FanFicBinder creates the Reader Mode file in your browser. URL fetching only retrieves pages you request, and manual content stays in your local binder. Read the <Link href="/privacy/" className="text-primary hover:text-primary/80">Privacy Policy</Link> for more detail.
         </p>
       </PublicSection>
 

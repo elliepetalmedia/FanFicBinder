@@ -3,6 +3,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import type { Chapter } from "@/lib/chapter";
+import { Link } from "wouter";
+import { calculateReading, DEFAULT_DAILY_MINUTES, DEFAULT_READING_WPM, MAX_WORD_COUNT, formatDuration } from "@/lib/readingCalculator";
 import { OutputControls } from "./OutputControls";
 
 interface BinderQueueProps {
@@ -28,6 +30,8 @@ export function BinderQueue({
   onDownload,
   onOutputFormatChange,
 }: BinderQueueProps) {
+  const readingEstimate = totalWords <= MAX_WORD_COUNT
+    ? calculateReading({ words: totalWords, readingWpm: DEFAULT_READING_WPM, dailyMinutes: DEFAULT_DAILY_MINUTES }) : null;
   return (
     <div className="lg:col-span-2 flex flex-col h-full">
       <div className="flex items-center justify-between mb-4">
@@ -43,6 +47,13 @@ export function BinderQueue({
           </Button>
         )}
       </div>
+
+      {chapters.length > 0 && (
+        <p className="mb-4 text-sm text-muted-foreground">
+          {readingEstimate && <>Estimated reading time: {formatDuration(readingEstimate.readingMinutes)} at {DEFAULT_READING_WPM} WPM. </>}
+          <Link href="/tools/reading-calculator/" className="text-primary underline underline-offset-4">Calculate reading time</Link>
+        </p>
+      )}
 
       <Card className="flex-1 border-border bg-card/50 backdrop-blur-sm flex flex-col min-h-[400px] mb-20 lg:mb-0">
         <CardContent className="p-0 flex-1 flex flex-col">

@@ -1,7 +1,10 @@
+import { getCanonicalPath } from "@/lib/publicUrls";
 import { ChevronLeft } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "wouter";
 import { SiteFooter } from "@/components/home/SiteFooter";
+import { SiteNavigation } from "@/components/home/SiteNavigation";
+import { KofiButton } from "@/components/home/KofiButton";
 import type { SeoRoute } from "@/lib/seo";
 
 function formatLastUpdated(value: string): string {
@@ -30,7 +33,13 @@ export function PublicPageShell({
 }: PublicPageShellProps) {
   let breadcrumbItems: Array<{ href: string; label: string }> = [];
 
-  if (route?.path.startsWith("/guides/")) {
+  if (route?.path.startsWith("/tools/")) {
+    breadcrumbItems = [
+      { href: "/", label: "Home" },
+      { href: "/tools", label: "Tools" },
+      { href: route.path, label: route.breadcrumbLabel },
+    ];
+  } else if (route?.path.startsWith("/guides/")) {
     breadcrumbItems = [
       { href: "/", label: "Home" },
       { href: "/guides", label: "Guides" },
@@ -45,15 +54,21 @@ export function PublicPageShell({
 
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground font-sans">
-      <header className="border-b border-border bg-card/95 py-5 sticky top-0 z-10 backdrop-blur">
+      <header className={`border-b border-border bg-card/95 py-5 z-10 backdrop-blur ${route?.path.startsWith("/tools/") ? "" : "sticky top-0"}`}>
         <div className="container mx-auto px-4 max-w-4xl">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:text-primary/80 transition-colors mb-4"
-          >
-            <ChevronLeft className="w-4 h-4" />
-            Back to Binder
-          </Link>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto_1fr] md:items-center mb-4">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1 justify-self-start text-sm font-medium text-primary hover:text-primary/80 transition-colors"
+            >
+              <ChevronLeft aria-hidden="true" className="w-4 h-4" />
+              Back to Binder
+            </Link>
+            <div className="justify-self-center">
+              <KofiButton />
+            </div>
+            <SiteNavigation />
+          </div>
           {breadcrumbItems.length > 0 ? (
             <nav aria-label="Breadcrumb" className="mb-4 text-sm text-muted-foreground">
               <ol className="flex flex-wrap items-center gap-2">
@@ -63,7 +78,7 @@ export function PublicPageShell({
                     {index === breadcrumbItems.length - 1 ? (
                       <span className="text-foreground">{item.label}</span>
                     ) : (
-                      <Link href={item.href} className="hover:text-primary transition-colors">
+                      <Link href={getCanonicalPath(item.href)} className="hover:text-primary transition-colors">
                         {item.label}
                       </Link>
                     )}

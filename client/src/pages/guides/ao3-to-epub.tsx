@@ -48,7 +48,7 @@ export default function Ao3ToEpubGuide() {
           If you only want an unchanged copy of one AO3 work, AO3's own download is the simplest path. Use FanFicBinder when you want something AO3's download does not give you in one step: a custom cover, your choice of font and spacing, Reader Mode HTML for read-aloud tools, or a binder that combines an AO3 work with chapters from another readable source.
         </p>
         <p>
-          After export, use the <Link href="/guides/send-epub-to-kindle" className="text-primary hover:text-primary/80">Send EPUB to Kindle guide</Link> for Kindle delivery, or the <Link href="/guides/epub-to-ereader" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> for Kobo, Apple Books, and other readers. To read without an e-reader, see the <Link href="/guides/read-fanfiction-offline" className="text-primary hover:text-primary/80">read fanfiction offline guide</Link>.
+          After export, use the <Link href="/guides/send-epub-to-kindle/" className="text-primary hover:text-primary/80">Send EPUB to Kindle guide</Link> for Kindle delivery, or the <Link href="/guides/epub-to-ereader/" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> for Kobo, Apple Books, and other readers. To read without an e-reader, see the <Link href="/guides/read-fanfiction-offline/" className="text-primary hover:text-primary/80">read fanfiction offline guide</Link>.
         </p>
       </PublicSection>
 

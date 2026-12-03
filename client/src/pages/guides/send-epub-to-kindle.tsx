@@ -70,7 +70,7 @@ export default function SendEpubToKindleGuide() {
           Regenerate the EPUB with a simpler title, smaller cover image, or more conservative formatting. That reduces the chances of library-side confusion after Amazon converts the file.
         </p>
         <p>
-          If formatting still looks wrong after delivery, start with the <Link href="/guides/epub-to-ereader" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> to check whether the problem is the EPUB itself or the Kindle conversion step. For a full story workflow, start with the <Link href="/guides/fanfiction-to-epub" className="text-primary hover:text-primary/80">fanfiction to EPUB guide</Link> or the <Link href="/guides/ao3-to-epub" className="text-primary hover:text-primary/80">AO3 to EPUB guide</Link>.
+          If formatting still looks wrong after delivery, start with the <Link href="/guides/epub-to-ereader/" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> to check whether the problem is the EPUB itself or the Kindle conversion step. For a full story workflow, start with the <Link href="/guides/fanfiction-to-epub/" className="text-primary hover:text-primary/80">fanfiction to EPUB guide</Link> or the <Link href="/guides/ao3-to-epub/" className="text-primary hover:text-primary/80">AO3 to EPUB guide</Link>.
         </p>
       </PublicSection>
 
@@ -82,7 +82,7 @@ export default function SendEpubToKindleGuide() {
           <strong>Why does Amazon convert the EPUB?</strong> Kindle uses its own reading format internally. Send to Kindle converts the EPUB you upload so it displays consistently in the Kindle library and apps.
         </p>
         <p>
-          <strong>What if I only want to read on a phone?</strong> You can still use Send to Kindle and open the book in a Kindle app, or use the EPUB directly in Apple Books or another reading app. The <Link href="/guides/read-fanfiction-offline" className="text-primary hover:text-primary/80">read fanfiction offline guide</Link> compares those paths.
+          <strong>What if I only want to read on a phone?</strong> You can still use Send to Kindle and open the book in a Kindle app, or use the EPUB directly in Apple Books or another reading app. The <Link href="/guides/read-fanfiction-offline/" className="text-primary hover:text-primary/80">read fanfiction offline guide</Link> compares those paths.
         </p>
       </PublicSection>
 

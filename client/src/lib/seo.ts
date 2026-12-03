@@ -1,4 +1,7 @@
-export const SITE_URL = "https://fanficbinder.com";
+import { tools } from "./tools";
+import { getCanonicalPageUrl, SITE_URL } from "./publicUrls";
+
+export { SITE_URL } from "./publicUrls";
 export const DEFAULT_OG_IMAGE = `${SITE_URL}/opengraph.jpg`;
 export const SUPPORT_EMAIL = "legal@fanficbinder.com";
 
@@ -27,7 +30,7 @@ const organizationJsonLd = {
   "@type": "Organization",
   "@id": `${SITE_URL}/#organization`,
   name: "Ellie Petal Media",
-  url: SITE_URL,
+  url: getCanonicalPageUrl("/"),
   email: SUPPORT_EMAIL,
 };
 
@@ -36,14 +39,15 @@ const websiteJsonLd = {
   "@type": "WebSite",
   "@id": `${SITE_URL}/#website`,
   name: "FanFicBinder",
-  url: SITE_URL,
+  url: getCanonicalPageUrl("/"),
   description: "Convert web fiction, fanfiction, and readable articles into EPUB or Reader Mode HTML files for offline reading.",
   publisher: {
     "@id": `${SITE_URL}/#organization`,
   },
   potentialAction: {
     "@type": "SearchAction",
-    target: `${SITE_URL}/guides?q={search_term_string}`,
+    name: "Search guides",
+    target: `${getCanonicalPageUrl("/guides")}?q={search_term_string}`,
     "query-input": "required name=search_term_string",
   },
 };
@@ -54,7 +58,7 @@ const softwareApplicationJsonLd = {
   name: "FanFicBinder",
   applicationCategory: "UtilitiesApplication",
   operatingSystem: "Web",
-  url: SITE_URL,
+  url: getCanonicalPageUrl("/"),
   description: "Create EPUB files and Reader Mode HTML for offline reading, e-readers, and text-to-speech workflows.",
   offers: {
     "@type": "Offer",
@@ -79,7 +83,7 @@ const webApplicationJsonLd = {
   name: "FanFicBinder",
   applicationCategory: "UtilitiesApplication",
   operatingSystem: "All",
-  url: SITE_URL,
+  url: getCanonicalPageUrl("/"),
   description: "A privacy-minded browser tool for converting web fiction, fanfiction, and articles into EPUB or Reader Mode HTML files.",
   browserRequirements: "Requires a modern browser with JavaScript enabled.",
   offers: {
@@ -98,7 +102,7 @@ function articleJsonLd(path: string, headline: string, description: string): Jso
     "@type": "Article",
     headline,
     description,
-    mainEntityOfPage: `${SITE_URL}${path}`,
+    mainEntityOfPage: getCanonicalPageUrl(path),
     author: {
       "@id": `${SITE_URL}/#organization`,
     },
@@ -119,7 +123,7 @@ function howToJsonLd(
     "@type": "HowTo",
     name,
     description,
-    mainEntityOfPage: `${SITE_URL}${path}`,
+    mainEntityOfPage: getCanonicalPageUrl(path),
     step: steps.map((text, index) => ({
       "@type": "HowToStep",
       position: index + 1,
@@ -175,13 +179,171 @@ export const seoRoutes = {
     twitterCard: "summary_large_image",
     jsonLd: [websiteJsonLd, webApplicationJsonLd, softwareApplicationJsonLd],
   },
+  tools: {
+    id: "tools",
+    path: "/tools",
+    navLabel: "Tools",
+    breadcrumbLabel: "Tools",
+    title: "Free Fanfiction and Ebook Tools - FanFicBinder",
+    description: "Browse free fanfiction and EPUB tools. Edit covers and metadata locally, inspect ebooks, estimate reading time, make share cards, or convert chapters.",
+    llmSummary: "Directory of free FanFicBinder tools, including browser-local EPUB cover changer, metadata editor and inspector, Fanfiction Reading Calculator, and EPUB and Reader Mode converter.",
+    changefreq: "weekly",
+    lastModified: "2026-11-29",
+    priority: "0.9",
+    ogType: "website",
+    twitterCard: "summary_large_image",
+  },
+  readingCalculator: {
+    id: "readingCalculator",
+    path: "/tools/reading-calculator",
+    navLabel: "Fanfiction Reading Calculator",
+    breadcrumbLabel: "Reading Calculator",
+    title: "Fanfiction Reading Time Calculator | FanFicBinder",
+    description: "Calculate fanfic reading time, word count to pages, reading progress, daily deadlines, and listening time for one story or a series. Free and browser-local.",
+    llmSummary: "Browser-local fanfiction reading calculator with remaining reading time, deadline plans, listening estimates, combined series totals, and a reference table at 250 WPM. Printed pages assume 250–300 words; reference novels assume 80,000 words.",
+    changefreq: "monthly",
+    lastModified: "2026-11-29",
+    priority: "0.9",
+    ogType: "website",
+    twitterCard: "summary_large_image",
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      name: "Fanfiction Reading Calculator",
+      url: getCanonicalPageUrl("/tools/reading-calculator"),
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "Any browser",
+      isAccessibleForFree: true,
+      description: "Estimate reading time, printed pages, progress, daily reading targets, and listening duration from word counts entered locally in your browser.",
+    },
+  },
+  fanfictionWrapped: {
+    id: "fanfictionWrapped",
+    path: "/tools/fanfiction-wrapped",
+    navLabel: "Fanfiction Wrapped & Reading Recap",
+    breadcrumbLabel: "Fanfiction Wrapped",
+    title: "Fanfiction Wrapped & Reading Recap Generator | FanFicBinder",
+    description: "Create your fanfic reading recap from statistics you enter. Choose four original themes and download square or vertical PNG cards privately in your browser.",
+    llmSummary: "Local fanfiction reading statistics card generator with annual, monthly, custom-period, and all-time recaps. Manual entry only; no AO3 history access. Four original themes, PNG exports, and selected-statistic text sharing.",
+    changefreq: "monthly",
+    lastModified: "2026-11-30",
+    priority: "0.9",
+    ogType: "website",
+    twitterCard: "summary_large_image",
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      name: "Fanfiction Wrapped & Reading Recap",
+      url: getCanonicalPageUrl("/tools/fanfiction-wrapped"),
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "Any browser with Canvas support",
+      isAccessibleForFree: true,
+      description: "Generate personalized fanfiction reading recap cards from manually entered statistics, locally in the browser.",
+    },
+  },
+  recommendationCard: {
+    id: "recommendationCard",
+    path: "/tools/fanfiction-recommendation-card",
+    navLabel: "Fanfiction Recommendation Card Generator",
+    breadcrumbLabel: "Recommendation Card",
+    title: "Fanfiction Recommendation Card Generator | FanFicBinder",
+    description: "Make a fanfic recommendation card with five original templates. Download a square, portrait, or story PNG, or copy a plain-text or Markdown rec.",
+    llmSummary: "Browser-local fanfiction and web fiction recommendation card maker with manually entered story details, five templates, three PNG sizes, and plain-text and Markdown sharing. Does not retrieve story metadata.",
+    changefreq: "monthly",
+    lastModified: "2026-12-01",
+    priority: "0.9",
+    ogType: "website",
+    twitterCard: "summary_large_image",
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      name: "Fanfiction Recommendation Card Generator",
+      url: getCanonicalPageUrl("/tools/fanfiction-recommendation-card"),
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "Any browser with Canvas support",
+      isAccessibleForFree: true,
+      description: "Create PNG recommendation cards and formatted text from manually entered fanfiction and web fiction details.",
+    },
+  },
+  epubInspector: {
+    id: "epubInspector",
+    path: "/tools/epub-inspector",
+    navLabel: "EPUB Inspector & Word Count Calculator",
+    breadcrumbLabel: "EPUB Inspector",
+    title: "EPUB Inspector & Word Count Calculator | FanFicBinder",
+    description: "Count words in an EPUB, estimate reading time, and view book metadata and cover details. Inspect EPUB 2 and 3 files privately in your browser.",
+    llmSummary: "Browser-local EPUB inspector for supported EPUB 2 and EPUB 3 files. Shows embedded book metadata, supported covers, reading-order word estimates, and reading length. No upload or DRM removal.",
+    changefreq: "monthly",
+    lastModified: "2026-12-01",
+    priority: "0.9",
+    ogType: "website",
+    twitterCard: "summary_large_image",
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      name: "EPUB Inspector & Word Count Calculator",
+      url: getCanonicalPageUrl("/tools/epub-inspector"),
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "Modern web browser",
+      isAccessibleForFree: true,
+      description: "Inspect supported EPUB 2 and EPUB 3 files, their metadata, and estimated reading length on your device.",
+    },
+  },
+  epubMetadataEditor: {
+    id: "epubMetadataEditor",
+    path: "/tools/epub-metadata-editor",
+    navLabel: "EPUB Metadata Editor",
+    breadcrumbLabel: "EPUB Metadata Editor",
+    title: "EPUB Metadata Editor - Edit EPUB Metadata Online | FanFicBinder",
+    description: "Edit supported EPUB metadata in your browser, including title, author, language, and series. Download a new copy and keep the original intact.",
+    llmSummary: "Browser-local editor for supported EPUB 2 and EPUB 3 book metadata. Review metadata changes and download a new EPUB copy. Book content stays on the user's device, and the selected original file remains unchanged.",
+    changefreq: "monthly",
+    lastModified: "2026-12-02",
+    priority: "0.9",
+    ogType: "website",
+    twitterCard: "summary_large_image",
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      name: "EPUB Metadata Editor",
+      url: getCanonicalPageUrl("/tools/epub-metadata-editor"),
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "Modern web browser",
+      isAccessibleForFree: true,
+      description: "Edit supported EPUB book metadata locally in a browser and export an updated copy.",
+    },
+  },
+  epubCoverChanger: {
+    id: "epubCoverChanger",
+    path: "/tools/epub-cover-changer",
+    navLabel: "EPUB Cover Changer",
+    breadcrumbLabel: "EPUB Cover Changer",
+    title: "EPUB Cover Changer - Replace an EPUB Cover Online | FanFicBinder",
+    description: "Replace or add an embedded cover in supported EPUB 2 and EPUB 3 files. Adjust a local JPEG or PNG, preview the result, and download a new EPUB copy.",
+    llmSummary: "Browser-local EPUB cover changer for supported EPUB 2 and EPUB 3 files. Select a JPEG or PNG cover, adjust fit and crop, review whether the interior cover page will change, and download a new EPUB copy. The original files stay on the device.",
+    changefreq: "monthly",
+    lastModified: "2026-12-02",
+    priority: "0.9",
+    ogType: "website",
+    twitterCard: "summary_large_image",
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      name: "EPUB Cover Changer",
+      url: getCanonicalPageUrl("/tools/epub-cover-changer"),
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "Modern web browser",
+      isAccessibleForFree: true,
+      description: "Replace or add an embedded EPUB cover locally, preview the result, and export a new copy.",
+    },
+  },
   guidesHub: {
     id: "guidesHub",
     path: "/guides",
     navLabel: "Guides",
     breadcrumbLabel: "Guides",
-    title: "FanFicBinder Guides - EPUB, Reader Mode, Offline Reading, and Troubleshooting",
-    description: "Browse FanFicBinder guides for fanfiction to EPUB, web serial workflows, Reader Mode HTML, offline reading, e-reader transfers, and blocked fetch troubleshooting.",
+    title: "EPUB, Reader Mode, and Offline Reading Guides | FanFicBinder",
+    description: "Find guides for converting fanfiction and web serials to EPUB, using Reader Mode HTML, transferring books to e-readers, and fixing blocked fetches.",
     llmSummary: "Guide hub covering conversion workflows, device transfer steps, and troubleshooting for blocked or unsupported source pages.",
     changefreq: "weekly",
     lastModified: "2026-05-22",
@@ -208,7 +370,7 @@ export const seoRoutes = {
     path: "/faq",
     navLabel: "FAQ",
     breadcrumbLabel: "FAQ",
-    title: "FanFicBinder FAQ - EPUB, Reader Mode, URL Fetching, and Offline Reading",
+    title: "FanFicBinder FAQ - EPUB, Reader Mode and URL Fetching",
     description: "Answers about converting web fiction to EPUB, using Reader Mode HTML, manual entry, privacy, and e-reader workflows.",
     llmSummary: "FAQ page answering common questions about conversion, privacy, manual entry, device transfer, and supported workflows.",
     changefreq: "monthly",
@@ -235,7 +397,7 @@ export const seoRoutes = {
     navLabel: "Contact",
     breadcrumbLabel: "Contact",
     title: "Contact FanFicBinder",
-    description: "Contact Ellie Petal Media about FanFicBinder, business inquiries, advertising, or legal matters.",
+    description: "Contact Ellie Petal Media about FanFicBinder, including business, privacy, and legal inquiries. Find the FAQ for help with common workflows.",
     llmSummary: "Publisher contact information for business, legal, and site feedback inquiries.",
     changefreq: "yearly",
     lastModified: "2026-05-22",
@@ -329,7 +491,7 @@ export const seoRoutes = {
     navLabel: "Web Serial to EPUB",
     breadcrumbLabel: "Web Serial to EPUB",
     title: "How to Convert a Web Serial to EPUB - FanFicBinder",
-    description: "Convert a long-running web serial to EPUB chapter by chapter, keep reading order and progress, use sequence fetching when next-chapter links are stable, and switch to manual entry when a sequence breaks.",
+    description: "Convert a web serial to EPUB in chapter order. Use sequence fetching when next-chapter links work and switch to Manual Entry when they break.",
     llmSummary: "Guide focused on chapter-by-chapter web serial workflows, sequence fetching, and predictable EPUB assembly.",
     relatedGuideIds: ["webFictionToEpub", "fanfictionToEpub", "readFanfictionOffline", "saveWebFictionForEreader", "readerModeHtml"],
     changefreq: "monthly",
@@ -362,7 +524,7 @@ export const seoRoutes = {
     navLabel: "AO3 to EPUB",
     breadcrumbLabel: "AO3 to EPUB",
     title: "How to Export AO3 to EPUB - FanFicBinder",
-    description: "Export an AO3 work to EPUB with FanFicBinder: import a public work with chapter preview, check title, author, and chapter order, then export a custom EPUB for offline reading.",
+    description: "Import a public AO3 work, preview its chapters, check the title, author, and chapter order, and export a custom EPUB for offline reading.",
     llmSummary: "AO3-specific guidance for whole-work import with chapter preview, chapter ordering, and EPUB export for public works.",
     relatedGuideIds: ["webFictionToEpub", "fanfictionToEpub", "webSerialToEpub", "royalRoadToEpub", "readerModeHtml", "fetchBlocked"],
     changefreq: "monthly",
@@ -461,7 +623,7 @@ export const seoRoutes = {
     navLabel: "Read Fanfiction Offline",
     breadcrumbLabel: "Read Fanfiction Offline",
     title: "How to Read Fanfiction Offline - FanFicBinder",
-    description: "Read fanfiction offline on Kindle, Kobo, Apple Books, or a phone: download an EPUB once, or use Reader Mode HTML for read-aloud. Reading works offline; listening depends on your app and offline voices.",
+    description: "Read fanfiction offline on Kindle, Kobo, Apple Books, or a phone. Use EPUB for reading or Reader Mode HTML with compatible read-aloud tools.",
     llmSummary: "Answer page for offline fanfiction reading, covering EPUB and Reader Mode export choices.",
     relatedGuideIds: ["webFictionToEpub", "webSerialToEpub", "ao3ToEpub", "royalRoadToEpub", "saveWebFictionForEreader"],
     changefreq: "monthly",
@@ -527,7 +689,7 @@ export const seoRoutes = {
     navLabel: "Send EPUB to Kindle",
     breadcrumbLabel: "Send EPUB to Kindle",
     title: "How to Send an EPUB to Kindle - FanFicBinder",
-    description: "Send an EPUB to Kindle after exporting from FanFicBinder, using Amazon's approved web uploader, Kindle app, or approved email, plus what to do if the book does not appear in your library.",
+    description: "Send an EPUB to Kindle using Amazon's web uploader, Kindle app, or approved email. Learn what to check if the book is missing from your library.",
     llmSummary: "Kindle transfer guide focused on Send to Kindle delivery after EPUB export.",
     relatedGuideIds: ["webFictionToEpub", "webSerialToEpub", "readerModeHtml", "saveWebFictionForEreader", "fetchBlocked"],
     changefreq: "monthly",
@@ -560,7 +722,7 @@ export const seoRoutes = {
     navLabel: "EPUB to E-reader",
     breadcrumbLabel: "EPUB to E-reader",
     title: "How to Move an EPUB to an E-reader - FanFicBinder",
-    description: "Move exported EPUB files to Kindle, Kobo, Apple Books, Nook, and other e-reader apps or devices.",
+    description: "Transfer an EPUB to Kindle, Kobo, Apple Books, Nook, or another reading app. Find device-specific steps and help if your EPUB does not open.",
     llmSummary: "Device-transfer guide covering Kindle, Kobo, Apple Books, and other EPUB reading workflows.",
     relatedGuideIds: ["webFictionToEpub", "fanfictionToEpub", "readFanfictionOffline", "saveWebFictionForEreader", "ao3ToEpub"],
     changefreq: "monthly",
@@ -720,20 +882,21 @@ export const publicGuideRouteList = [
  */
 export function getRelatedGuideRoutes(currentPath?: string): SeoRoute[] {
   if (!currentPath) return publicGuideRouteList;
+  const routePath = currentPath.replace(/\/+$/, "") || "/";
 
-  const current = seoRouteList.find((route) => route.path === currentPath) as SeoRoute | undefined;
+  const current = seoRouteList.find((route) => route.path === routePath) as SeoRoute | undefined;
   const relatedIds = current?.relatedGuideIds ?? [];
   const related = relatedIds
     .map((id) => guideRouteById.get(id))
-    .filter((route): route is SeoRoute => route !== undefined && route.path !== currentPath);
+    .filter((route): route is SeoRoute => route !== undefined && route.path !== routePath);
 
   if (related.length > 0) return related.slice(0, 6);
 
-  return publicGuideRouteList.filter((route) => route.path !== currentPath).slice(0, 6);
+  return publicGuideRouteList.filter((route) => route.path !== routePath).slice(0, 6);
 }
 
 export function getCanonicalUrl(route: SeoRoute): string {
-  return route.path === "/" ? `${SITE_URL}/` : `${SITE_URL}${route.path}`;
+  return getCanonicalPageUrl(route.path);
 }
 
 function buildBreadcrumbJsonLd(route: SeoRoute): JsonLd | null {
@@ -750,12 +913,13 @@ function buildBreadcrumbJsonLd(route: SeoRoute): JsonLd | null {
     },
   ];
 
-  if (route.path.startsWith("/guides/")) {
+  if (route.path.startsWith("/guides/") || route.path.startsWith("/tools/")) {
+    const parent = route.path.startsWith("/tools/") ? seoRoutes.tools : seoRoutes.guidesHub;
     items.push({
       "@type": "ListItem",
       position: 2,
-      name: seoRoutes.guidesHub.breadcrumbLabel,
-      item: getCanonicalUrl(seoRoutes.guidesHub),
+      name: parent.breadcrumbLabel,
+      item: getCanonicalUrl(parent),
     });
     items.push({
       "@type": "ListItem",
@@ -782,7 +946,7 @@ function buildBreadcrumbJsonLd(route: SeoRoute): JsonLd | null {
 function buildWebPageJsonLd(route: SeoRoute): JsonLd {
   return {
     "@context": "https://schema.org",
-    "@type": route.id === seoRoutes.guidesHub.id ? "CollectionPage" : "WebPage",
+    "@type": route.id === seoRoutes.guidesHub.id || route.id === seoRoutes.tools.id ? "CollectionPage" : "WebPage",
     name: route.navLabel,
     url: getCanonicalUrl(route),
     description: route.description,
@@ -826,6 +990,19 @@ export function getSeoJsonLd(route: SeoRoute): JsonLd[] {
     derived.push(...buildGuidesHubJsonLd());
   }
 
+  if (route.id === seoRoutes.tools.id) {
+    derived.push({
+      "@context": "https://schema.org",
+      "@type": "ItemList",
+      itemListElement: tools.map((tool, index) => ({
+        "@type": "ListItem",
+        position: index + 1,
+        name: tool.name,
+        url: getCanonicalPageUrl(tool.href),
+      })),
+    });
+  }
+
   return [...derived, ...normalized];
 }
 
@@ -859,6 +1036,8 @@ LLM-Guide-Full: ${SITE_URL}/llms-full.txt
 export function buildLlmsTxt(): string {
   const featuredRoutes = [
     seoRoutes.home,
+    seoRoutes.tools,
+    ...seoRouteList.filter((route) => route.path.startsWith("/tools/")),
     seoRoutes.guidesHub,
     seoRoutes.faq,
     seoRoutes.webFictionToEpub,
@@ -870,13 +1049,16 @@ export function buildLlmsTxt(): string {
   return [
     "# FanFicBinder",
     "",
-    `Site: ${SITE_URL}`,
-    "Purpose: Browser-based tool for turning readable web fiction, fanfiction, and article pages into EPUB or Reader Mode HTML files.",
+    `Site: ${getCanonicalUrl(seoRoutes.home)}`,
+    "Purpose: Browser-based tools for EPUB cover and metadata editing, EPUB inspection, reading plans, and converting readable web fiction, fanfiction, and article pages into EPUB or Reader Mode HTML files.",
     "",
     "Core capabilities:",
     "- Fetch readable public HTML chapter pages by URL.",
     "- Fall back to Manual Entry when a source blocks automated fetching.",
     "- Export EPUB for offline reading and e-readers.",
+    "- Edit supported metadata in existing EPUB files locally and download a new copy.",
+    "- Replace or add supported EPUB covers locally, adjust a JPEG or PNG, and download a new copy.",
+    "- Inspect supported EPUB metadata, covers, and estimated reading length.",
     "- Export Reader Mode HTML for browser read-aloud tools and speech apps.",
     "",
     "Important constraints:",
@@ -897,18 +1079,21 @@ export function buildLlmsFullTxt(): string {
   return [
     "# FanFicBinder Full Guide",
     "",
-    `Canonical site: ${SITE_URL}`,
+    `Canonical site: ${getCanonicalUrl(seoRoutes.home)}`,
     "Publisher: Ellie Petal Media",
     `Contact: ${SUPPORT_EMAIL}`,
     "",
     "Summary:",
-    "FanFicBinder is a browser-based utility for collecting readable web fiction, fanfiction, and article chapters into EPUB or Reader Mode HTML files. It is designed for offline reading, e-readers, and text-to-speech workflows. Manual Entry is the fallback when a source blocks automated fetching.",
+    "FanFicBinder is a browser-based toolkit for changing covers and metadata in supported EPUB files, inspecting EPUBs, planning reading time, and collecting readable web fiction, fanfiction, and article chapters into EPUB or Reader Mode HTML files. Manual Entry is the fallback when a source blocks automated fetching.",
     "",
     "Capabilities:",
     "- URL Fetcher for readable public chapter pages.",
     "- Sequence fetching when a source exposes a clear next-chapter link.",
     "- Manual Entry for copied chapter text.",
     "- EPUB export with title, author, cover, font, spacing, and drop-cap options.",
+    "- Local editing of supported metadata in existing EPUB files with a new-file download.",
+    "- Local replacement or addition of supported EPUB covers with JPEG or PNG input and a new-file download.",
+    "- EPUB inspection for supported metadata, covers, and estimated reading length.",
     "- Reader Mode HTML export for Edge Read Aloud, Safari Listen to Page, Speechify, and similar tools.",
     "",
     "Constraints:",

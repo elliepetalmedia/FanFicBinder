@@ -30,7 +30,7 @@ export function KofiButton() {
   }, []);
 
   if (markup) {
-    return <div dangerouslySetInnerHTML={{ __html: markup }} />;
+    return <div className="kofi-support h-[30px]" dangerouslySetInnerHTML={{ __html: markup }} />;
   }
 
   return (
@@ -38,7 +38,7 @@ export function KofiButton() {
       href="https://ko-fi.com/P5G82BHOFO"
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex items-center rounded-lg bg-[#ff7a14] px-3 py-2 text-sm font-bold text-white hover:opacity-85"
+      className="inline-flex h-[30px] items-center whitespace-nowrap rounded-lg bg-[#ff7a14] px-3 text-sm font-bold text-white hover:opacity-85"
     >
       Support me on Ko-fi
     </a>

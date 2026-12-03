@@ -21,7 +21,7 @@ export default function FAQ() {
           Manual text, metadata, cover images, and export generation happen in your browser. URL fetching uses the first-party proxy only for pages you request.
         </p>
         <p>
-          For a broader set of step-by-step workflows, browse the <Link href="/guides" className="text-primary hover:text-primary/80">guides hub</Link>.
+          For a broader set of step-by-step workflows, browse the <Link href="/guides/" className="text-primary hover:text-primary/80">guides hub</Link>.
         </p>
       </PublicSection>
 
@@ -44,7 +44,7 @@ export default function FAQ() {
           FanFicBinder rejects private/internal URLs, unsupported protocols, non-HTML responses, and oversized responses for safety and predictability.
         </p>
         <p>
-          See <Link href="/guides/when-url-fetching-fails" className="text-primary hover:text-primary/80">what to do when URL fetching fails</Link> or the <Link href="/guides/manual-entry-for-blocked-sites" className="text-primary hover:text-primary/80">manual entry workflow</Link> for the clean fallback path.
+          See <Link href="/guides/when-url-fetching-fails/" className="text-primary hover:text-primary/80">what to do when URL fetching fails</Link> or the <Link href="/guides/manual-entry-for-blocked-sites/" className="text-primary hover:text-primary/80">manual entry workflow</Link> for the clean fallback path.
         </p>
       </PublicSection>
 
@@ -53,7 +53,7 @@ export default function FAQ() {
           Reader Mode generates a clean single-file HTML version of your binder for text-to-speech tools such as Edge Read Aloud, Safari Listen to Page, Speechify, and Voice Dream Reader.
         </p>
         <p>
-          For more detail, read the <Link href="/guides/reader-mode-html" className="text-primary hover:text-primary/80">Reader Mode HTML guide</Link>.
+          For more detail, read the <Link href="/guides/reader-mode-html/" className="text-primary hover:text-primary/80">Reader Mode HTML guide</Link>.
         </p>
       </PublicSection>
 
@@ -68,13 +68,13 @@ export default function FAQ() {
           Download the EPUB, then transfer it through the method your device supports: Send to Kindle, USB transfer, Apple Books, Files, AirDrop, or a reading app import flow.
         </p>
         <p>
-          See the <Link href="/guides/epub-to-ereader" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> for device-specific direction.
+          See the <Link href="/guides/epub-to-ereader/" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> for device-specific direction.
         </p>
       </PublicSection>
 
       <PublicSection title="Is my content private?">
         <p>
-          EPUB and Reader Mode HTML generation happen on your device. The proxy is used only to fetch URLs you request, and FanFicBinder does not store your binder content. Read the <Link href="/privacy" className="text-primary hover:text-primary/80">Privacy Policy</Link> for more detail.
+          EPUB and Reader Mode HTML generation happen on your device. The proxy is used only to fetch URLs you request, and FanFicBinder does not store your binder content. Read the <Link href="/privacy/" className="text-primary hover:text-primary/80">Privacy Policy</Link> for more detail.
         </p>
       </PublicSection>
     </PublicPageShell>
