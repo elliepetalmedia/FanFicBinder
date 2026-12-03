@@ -1,6 +1,7 @@
 import { Book } from "lucide-react";
 import { Link } from "wouter";
 import { KofiButton } from "./KofiButton";
+import { SiteNavigation } from "./SiteNavigation";
 
 export function SiteHeader() {
   return (
@@ -20,17 +21,7 @@ export function SiteHeader() {
           <div className="justify-self-center">
             <KofiButton />
           </div>
-          <nav className="flex flex-wrap items-center gap-4 text-sm md:justify-self-end">
-            <Link href="/guides" className="text-muted-foreground hover:text-primary transition-colors">
-              Guides
-            </Link>
-            <Link href="/faq" className="text-muted-foreground hover:text-primary transition-colors">
-              FAQ
-            </Link>
-            <Link href="/about" className="text-muted-foreground hover:text-primary transition-colors">
-              About
-            </Link>
-          </nav>
+          <SiteNavigation />
         </div>
         <div className="mt-3 text-sm text-muted-foreground">
           Build your offline reading file, chapter by chapter. No ads. No accounts. Private

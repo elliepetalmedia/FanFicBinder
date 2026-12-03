@@ -32,6 +32,7 @@ import { OutputControls } from "@/components/home/OutputControls";
 import { SeoArticle } from "@/components/home/SeoArticle";
 import { SiteFooter } from "@/components/home/SiteFooter";
 import { SiteHeader } from "@/components/home/SiteHeader";
+import { ToolkitSection } from "@/components/home/ToolkitSection";
 import type { WorkImportProgress } from "@/lib/importer/workImporter";
 import { parseConverterHandoff } from "@/lib/converterHandoff";
 import {
@@ -682,7 +683,7 @@ export default function Home() {
             <Card className="border-border shadow-lg bg-card">
               <CardHeader className="flex flex-row items-center justify-between">
                 <CardTitle className="font-serif text-xl">Add Content</CardTitle>
-              <Link href="/faq" className="text-sm font-medium text-primary hover:text-primary/80 transition-colors underline px-2 py-1">
+              <Link href="/faq/" className="text-sm font-medium text-primary hover:text-primary/80 transition-colors underline px-2 py-1">
                 Help & FAQ
               </Link>
               </CardHeader>
@@ -1016,6 +1017,7 @@ export default function Home() {
         )}
 
         <SeoArticle />
+        <ToolkitSection />
       </main>
 
       <SiteFooter />

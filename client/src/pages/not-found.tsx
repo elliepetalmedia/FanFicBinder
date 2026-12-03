@@ -14,15 +14,15 @@ export default function NotFound() {
             <span className="font-bold text-foreground">Open the binder</span>
             <span className="block text-sm text-muted-foreground mt-1">Add chapters and export EPUB or Reader Mode HTML.</span>
           </Link>
-          <Link className="rounded-lg border border-border p-4 hover:border-primary/70 transition-colors" href="/faq">
+          <Link className="rounded-lg border border-border p-4 hover:border-primary/70 transition-colors" href="/faq/">
             <span className="font-bold text-foreground">Read the FAQ</span>
             <span className="block text-sm text-muted-foreground mt-1">Troubleshoot fetching, export, and e-reader workflows.</span>
           </Link>
-          <Link className="rounded-lg border border-border p-4 hover:border-primary/70 transition-colors" href="/guides/web-fiction-to-epub">
+          <Link className="rounded-lg border border-border p-4 hover:border-primary/70 transition-colors" href="/guides/web-fiction-to-epub/">
             <span className="font-bold text-foreground">Web fiction to EPUB</span>
             <span className="block text-sm text-muted-foreground mt-1">Learn the basic conversion workflow.</span>
           </Link>
-          <Link className="rounded-lg border border-border p-4 hover:border-primary/70 transition-colors" href="/guides/reader-mode-html">
+          <Link className="rounded-lg border border-border p-4 hover:border-primary/70 transition-colors" href="/guides/reader-mode-html/">
             <span className="font-bold text-foreground">Reader Mode HTML</span>
             <span className="block text-sm text-muted-foreground mt-1">Use read-aloud tools and speech apps.</span>
           </Link>

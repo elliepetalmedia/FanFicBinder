@@ -31,7 +31,7 @@ export function DisclosureBanner() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-muted-foreground leading-relaxed">
           FanFicBinder uses Google Analytics and offers optional Ko-fi donations. Exports are generated in your browser. Read the{" "}
-          <Link href="/privacy" className="text-primary hover:text-primary/80 font-medium">
+          <Link href="/privacy/" className="text-primary hover:text-primary/80 font-medium">
             Privacy Policy
           </Link>
           .

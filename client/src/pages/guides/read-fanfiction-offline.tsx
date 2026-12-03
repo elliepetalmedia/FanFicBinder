@@ -36,14 +36,14 @@ export default function ReadFanfictionOfflineGuide() {
 
       <PublicSection title="Choose the format by the final destination">
         <p>
-          Choose <Link href="/guides/fanfiction-to-epub" className="text-primary hover:text-primary/80">EPUB</Link> if the final destination is an e-reader library. Choose <Link href="/guides/reader-mode-html" className="text-primary hover:text-primary/80">Reader Mode HTML</Link> if the final destination is Edge Read Aloud, Safari Listen to Page, or another TTS workflow.
+          Choose <Link href="/guides/fanfiction-to-epub/" className="text-primary hover:text-primary/80">EPUB</Link> if the final destination is an e-reader library. Choose <Link href="/guides/reader-mode-html/" className="text-primary hover:text-primary/80">Reader Mode HTML</Link> if the final destination is Edge Read Aloud, Safari Listen to Page, or another TTS workflow.
         </p>
         <ul className="list-disc pl-6 space-y-2">
           <li>
-            <strong>Kindle:</strong> Export EPUB, then use <Link href="/guides/send-epub-to-kindle" className="text-primary hover:text-primary/80">Send to Kindle</Link>. Amazon converts the file during delivery.
+            <strong>Kindle:</strong> Export EPUB, then use <Link href="/guides/send-epub-to-kindle/" className="text-primary hover:text-primary/80">Send to Kindle</Link>. Amazon converts the file during delivery.
           </li>
           <li>
-            <strong>Kobo, Nook, or USB transfer:</strong> Export EPUB and move the file with USB, Files, or your reading app. The <Link href="/guides/epub-to-ereader" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> covers each device path.
+            <strong>Kobo, Nook, or USB transfer:</strong> Export EPUB and move the file with USB, Files, or your reading app. The <Link href="/guides/epub-to-ereader/" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> covers each device path.
           </li>
           <li>
             <strong>Phone or tablet, no e-reader:</strong> EPUB still works in Apple Books and most reading apps, or use Reader Mode HTML in a browser for read-aloud.
@@ -62,7 +62,7 @@ export default function ReadFanfictionOfflineGuide() {
           <li>Keep the exported file locally for later reading, and for listening if your app supports offline voices.</li>
         </ol>
         <p>
-          If a source blocks fetching, do not abandon the offline copy. The <Link href="/guides/manual-entry-for-blocked-sites" className="text-primary hover:text-primary/80">Manual Entry workflow</Link> lets you paste the chapter text and keep the same EPUB or Reader Mode output. Manual chapters always go to the end of the binder, so add them in reading order, and do not use Manual Entry to fill a middle gap after later chapters are already in the binder.
+          If a source blocks fetching, do not abandon the offline copy. The <Link href="/guides/manual-entry-for-blocked-sites/" className="text-primary hover:text-primary/80">Manual Entry workflow</Link> lets you paste the chapter text and keep the same EPUB or Reader Mode output. Manual chapters always go to the end of the binder, so add them in reading order, and do not use Manual Entry to fill a middle gap after later chapters are already in the binder.
         </p>
       </PublicSection>
 

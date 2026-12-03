@@ -23,7 +23,7 @@ export default function WebFictionToEpubGuide() {
           For sites that block automated fetching, use <Link href="/" className="text-primary hover:text-primary/80">Manual Entry</Link>. Copy the chapter text, paste it into a custom chapter, and FanFicBinder will still package it into the same binder.
         </p>
         <p>
-          If you are specifically working with fanfiction, AO3, or Royal Road, the <Link href="/guides" className="text-primary hover:text-primary/80">guides hub</Link> links to narrower workflows for those cases.
+          If you are specifically working with fanfiction, AO3, or Royal Road, the <Link href="/guides/" className="text-primary hover:text-primary/80">guides hub</Link> links to narrower workflows for those cases.
         </p>
       </PublicSection>
 
@@ -56,7 +56,7 @@ export default function WebFictionToEpubGuide() {
           Use a concise title, avoid oversized cover images, and keep chapter titles clear. EPUB readers use this metadata for library display, table of contents entries, and search.
         </p>
         <p>
-          For transfer steps after download, read the <Link href="/guides/epub-to-ereader" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link>.
+          For transfer steps after download, read the <Link href="/guides/epub-to-ereader/" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link>.
         </p>
       </PublicSection>
 

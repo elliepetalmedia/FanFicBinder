@@ -30,7 +30,7 @@ export default function Contact() {
 
       <PublicSection title="Support policy">
         <p>
-          FanFicBinder is provided as a free utility. We cannot provide individual troubleshooting for every e-reader, source website, or speech app, but the <Link href="/faq" className="text-primary hover:text-primary/80">FAQ</Link> and guides cover the common workflows.
+          FanFicBinder is provided as a free utility. We cannot provide individual troubleshooting for every e-reader, source website, or speech app, but the <Link href="/faq/" className="text-primary hover:text-primary/80">FAQ</Link> and guides cover the common workflows.
         </p>
       </PublicSection>
     </PublicPageShell>

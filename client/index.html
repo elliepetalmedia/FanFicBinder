@@ -2,17 +2,27 @@
 <html lang="en">
   <head>
     <!-- Google tag (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-JSR0ENQPEY"></script>
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
       gtag('js', new Date());
 
-      gtag('config', 'G-JSR0ENQPEY');
+      // Keep handoff URLs and other query/fragment data out of analytics URLs.
+      function analyticsPageUrl(value) {
+        if (!value) return '';
+        var url = new URL(value);
+        return url.origin + url.pathname;
+      }
+
+      gtag('config', 'G-JSR0ENQPEY', {
+        page_location: analyticsPageUrl(window.location.href),
+        page_referrer: analyticsPageUrl(document.referrer)
+      });
     </script>
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-JSR0ENQPEY"></script>
 
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
     <title>FanFicBinder - Web Fiction to EPUB Converter</title>
     <meta name="description" content="Convert web fiction, fanfiction, and articles into EPUB or reader mode HTML for offline reading, e-readers, and text-to-speech." />

@@ -1,3 +1,4 @@
+import { getCanonicalPath } from "@/lib/publicUrls";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { Input } from "@/components/ui/input";
@@ -57,7 +58,7 @@ export default function GuidesHub() {
           {filteredGuides.map((route) => (
             <Link
               key={route.path}
-              href={route.path}
+              href={getCanonicalPath(route.path)}
               className="rounded-xl border border-border bg-card/70 p-5 transition-colors hover:border-primary/60 hover:bg-card"
             >
               <p className="text-lg font-semibold text-foreground">{route.navLabel}</p>
@@ -69,7 +70,7 @@ export default function GuidesHub() {
 
       <PublicSection title="Start here if you are deciding between formats">
         <p>
-          Use <Link href="/guides/web-fiction-to-epub" className="text-primary hover:text-primary/80">EPUB</Link> when you want a library-friendly file for Kindle, Kobo, Apple Books, or another e-reader. Use <Link href="/guides/reader-mode-html" className="text-primary hover:text-primary/80">Reader Mode HTML</Link> when you mainly want browser read-aloud tools or speech apps.
+          Use <Link href="/guides/web-fiction-to-epub/" className="text-primary hover:text-primary/80">EPUB</Link> when you want a library-friendly file for Kindle, Kobo, Apple Books, or another e-reader. Use <Link href="/guides/reader-mode-html/" className="text-primary hover:text-primary/80">Reader Mode HTML</Link> when you mainly want browser read-aloud tools or speech apps.
         </p>
       </PublicSection>
 

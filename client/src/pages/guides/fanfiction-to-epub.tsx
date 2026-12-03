@@ -41,7 +41,7 @@ export default function FanfictionToEpubGuide() {
           Some fanfiction sites make chapter text hard to extract through a proxy, especially when the content is hidden behind app shells, rate limits, or blocking rules. In those cases, Manual Entry is the dependable fallback because it keeps the final EPUB workflow the same.
         </p>
         <p>
-          See <Link href="/guides/manual-entry-for-blocked-sites" className="text-primary hover:text-primary/80">Manual Entry for blocked sites</Link> if you need the exact fallback steps.
+          See <Link href="/guides/manual-entry-for-blocked-sites/" className="text-primary hover:text-primary/80">Manual Entry for blocked sites</Link> if you need the exact fallback steps.
         </p>
       </PublicSection>
 

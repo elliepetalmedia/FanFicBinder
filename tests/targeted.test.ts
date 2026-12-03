@@ -2,6 +2,20 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { runReadingCalculatorTests } from "./readingCalculator.test";
+import { runReadingCalculatorAnalyticsTests } from "./readingCalculatorAnalytics.test";
+import { calculateReading, formatDuration, formatNumber } from "../client/src/lib/readingCalculator";
+import { runFanfictionRecapTests } from "./fanfictionRecap.test";
+import { runRecapCardTests } from "./recapCard.test";
+import { runRecapAnalyticsTests } from "./recapAnalytics.test";
+import { runRecommendationTests } from "./recommendation.test";
+import { runRecommendationCardTests } from "./recommendationCard.test";
+import { runEpubSummaryTests } from "./epubSummary.test";
+import { runEpubSessionTests } from "./epubSession.test";
+import { runEpubContentTests } from "./epubContent.test";
+import { runEpubPackageTests } from "./epubPackage.test";
+import { runEpubMetadataValidationTests } from "./epubMetadata.test";
 
 import { countWords, escapeXml, plainTextToChapterContent } from "../client/src/lib/chapter";
 import { buildConverterHandoffUrl, parseConverterHandoff } from "../client/src/lib/converterHandoff";
@@ -42,10 +56,13 @@ import {
   resolveAllowedTarget,
 } from "../shared/proxy-fetch";
 import { createHandler } from "../functions/proxy.js";
+import { getCanonicalPageUrl, getCanonicalPath } from "../client/src/lib/publicUrls";
+import { tools, featuredAdditionalTools } from "../client/src/lib/tools";
 import {
   buildLlmsFullTxt,
   buildLlmsTxt,
   buildRobotsTxt,
+  getSeoJsonLd,
   getCanonicalUrl,
   getRelatedGuideRoutes,
   publicGuideRouteList,
@@ -432,6 +449,7 @@ function testRelatedGuideRoutes() {
   const inbound = new Map<string, number>();
   for (const route of publicGuideRouteList) {
     const related = getRelatedGuideRoutes(route.path);
+    assert.deepEqual(getRelatedGuideRoutes(route.path + "/"), related);
     assert.ok(related.length >= 4 && related.length <= 6, `expected 4 to 6 related guides for ${route.path}`);
     assert.ok(!related.some((item) => item.path === route.path), `related guides must exclude the current page ${route.path}`);
     assert.ok(
@@ -451,10 +469,10 @@ function testRelatedGuideRoutes() {
     const navEnd = html.indexOf("</nav>", navStart);
     assert.ok(navEnd > navStart, `missing Related guides nav close on ${route.path}`);
     const nav = html.slice(navStart, navEnd);
-    assert.ok(!nav.includes(`href="${route.path}"`), `Related guides self-link on ${route.path}`);
-    assert.ok(nav.includes('href="/guides"'), `Related guides hub link missing on ${route.path}`);
+    assert.ok(!nav.includes(`href="${route.path}/"`), `Related guides self-link on ${route.path}`);
+    assert.ok(nav.includes('href="/guides/"'), `Related guides hub link missing on ${route.path}`);
     for (const item of related) {
-      assert.ok(nav.includes(`href="${item.path}"`), `Related guides link missing for ${item.path} on ${route.path}`);
+      assert.ok(nav.includes(`href="${item.path}/"`), `Related guides link missing for ${item.path} on ${route.path}`);
     }
   }
 
@@ -721,25 +739,56 @@ async function testPersistenceUnavailableFallback() {
   assert.equal(cleared.ok, false);
 }
 
+function testAnalyticsUrlPrivacy(html: string) {
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script, "Analytics initialization must exist");
+  assert.ok(html.indexOf(script) < html.indexOf('src="https://www.googletagmanager.com/gtag/js'), "Queue sanitized configuration before loading the Google tag");
+  const handoff = buildConverterHandoffUrl("https://example.com/story?chapter=2");
+  for (const currentUrl of [
+    `https://fanficbinder.com${handoff}&q=private#fragment`,
+    "https://fanficbinder.com/guides?q=private#fragment",
+  ]) {
+    for (const referrer of ["", "https://example.org/guide?q=private#fragment", `https://fanficbinder.com${handoff}`]) {
+      const location = new URL(currentUrl);
+      const originalUrl = location.href;
+      const context = { location, document: { referrer }, URL, window: undefined as unknown, dataLayer: undefined as IArguments[] | undefined };
+      context.window = context;
+      runInNewContext(script, context);
+      assert.ok(context.dataLayer);
+      const calls = Array.from(context.dataLayer, (args) => Array.from(args) as unknown[]);
+      assert.deepEqual(calls.map((call) => call[0]), ["js", "config"], "Keep one automatic pageview initialization");
+      assert.equal(calls[1][1], "G-JSR0ENQPEY");
+      const config = calls[1][2] as Record<string, unknown>;
+      assert.equal(config.page_location, location.origin + location.pathname);
+      assert.equal(config.page_referrer, referrer ? new URL(referrer).origin + new URL(referrer).pathname : "");
+      assert.equal(location.href, originalUrl, "Analytics must not change the converter handoff URL");
+      if (location.pathname === "/") {
+        assert.equal(parseConverterHandoff(location.search), "https://example.com/story?chapter=2");
+      }
+    }
+  }
+}
+
 function testPrerenderOutput() {
   for (const route of Object.values(seoRoutes)) {
     const html = readRouteHtml(route.path);
     const canonicalUrl = getCanonicalUrl(route);
     const jsonLdCount = countMatches(html, /data-route-json-ld="true"/g);
 
-    assert.match(html, new RegExp(`<title>${escapeRegExp(route.title)}</title>`));
+    const escapedTitle = route.title.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    assert.match(html, new RegExp(`<title>${escapeRegExp(escapedTitle)}</title>`));
     assert.equal(countMatches(html, /rel="canonical"/g), 1);
     assert.match(html, new RegExp(`property="og:url" content="${escapeRegExp(canonicalUrl)}"`));
     assert.equal(jsonLdCount, 1);
     assert.match(html, /<div id="root">[\s\S]*[A-Za-z][\s\S]*<\/div>/);
     assert.doesNotMatch(html, /adsbygoogle|googlesyndication|ca-pub-|doubleclick/i);
     assert.match(html, /googletagmanager\.com\/gtag\/js\?id=G-JSR0ENQPEY/);
-    assert.match(html, /gtag\('config', 'G-JSR0ENQPEY'\)/);
+    testAnalyticsUrlPrivacy(html);
+    assert.equal(countMatches(html, /href="https:\/\/ko-fi\.com\/P5G82BHOFO"/g), 1);
+    assert.match(html, /Support me on Ko-fi/);
 
     if (route.path === "/") {
       assert.match(html, /Build your offline reading file, chapter by chapter\. No ads\. No accounts\. Private/);
-      assert.match(html, /href="https:\/\/ko-fi\.com\/P5G82BHOFO"/);
-      assert.match(html, /Support me on Ko-fi/);
     }
 
     if (route.path === "/privacy") {
@@ -760,14 +809,346 @@ function testPrerenderOutput() {
   }
 }
 
-function testSitemapMatchesSeoRegistry() {
+function testCanonicalPublicUrls() {
+  for (const [input, expected] of [
+    ["/", "https://fanficbinder.com/"],
+    ["/about", "https://fanficbinder.com/about/"],
+    ["/guides/", "https://fanficbinder.com/guides/"],
+    ["/guides/ao3-to-epub///?url=private#chapter", "https://fanficbinder.com/guides/ao3-to-epub/"],
+    ["/tools", "https://fanficbinder.com/tools/"],
+    ["/tools/reading-calculator", "https://fanficbinder.com/tools/reading-calculator/"],
+    ["/tools/fanfiction-wrapped", "https://fanficbinder.com/tools/fanfiction-wrapped/"],
+    ["/tools/fanfiction-recommendation-card", "https://fanficbinder.com/tools/fanfiction-recommendation-card/"],
+    ["/tools/epub-inspector", "https://fanficbinder.com/tools/epub-inspector/"],
+    ["/tools/epub-metadata-editor", "https://fanficbinder.com/tools/epub-metadata-editor/"],
+    ["/tools/epub-cover-changer", "https://fanficbinder.com/tools/epub-cover-changer/"],
+  ]) {
+    assert.equal(getCanonicalPageUrl(input), expected);
+    const pathname = new URL(expected).pathname;
+    assert.equal(getCanonicalPath(input), pathname);
+    assert.equal(getCanonicalPath(pathname), pathname);
+  }
+  for (const invalid of [
+    "", "//example.org/guides", "https://example.org/guides", "/guides//faq",
+    "/api/proxy?url=private", "/assets/bundle", "/opengraph.jpg", "/download.epub", "#chapter",
+  ]) {
+    assert.throws(() => getCanonicalPageUrl(invalid), /Expected a public page path/);
+  }
+}
+
+function testPublicDiscoveryCoverage() {
   const sitemap = fs.readFileSync(path.join(repoRoot, "dist/public/sitemap.xml"), "utf8");
   const urls = Array.from(sitemap.matchAll(/<loc>(.*?)<\/loc>/g)).map((match) => match[1]);
   const lastmods = Array.from(sitemap.matchAll(/<lastmod>(.*?)<\/lastmod>/g)).map((match) => match[1]);
-  const routeUrls = Object.values(seoRoutes).map(getCanonicalUrl);
+  const routes = Object.values(seoRoutes);
+  const internalPaths = routes.map(({ path }) => path).sort();
+  for (const filename of ["App.tsx", "PrerenderApp.tsx"]) {
+    const source = fs.readFileSync(path.join(repoRoot, "client/src", filename), "utf8");
+    const registered = [...source.matchAll(/<Route path="([^"]+)"/g)].map((match) => match[1]);
+    assert.deepEqual(registered.sort(), internalPaths, filename);
+  }
 
-  assert.deepEqual(urls.sort(), routeUrls.sort());
-  assert.equal(lastmods.length, routeUrls.length);
+  const origin = "https://fanficbinder.com";
+  const expectedPaths = internalPaths.map((route) => route === "/" ? "/" : route + "/");
+  const expectedUrls = expectedPaths.map((route) => origin + route);
+  assert.equal(new Set(urls).size, urls.length, "Duplicate sitemap URL");
+  assert.deepEqual(urls.sort(), [...expectedUrls].sort());
+  assert.equal(lastmods.length, expectedUrls.length);
+
+  const descriptions = new Set<string>();
+  for (const route of routes) {
+    const html = readRouteHtml(route.path);
+    const expected = origin + (route.path === "/" ? "/" : route.path + "/");
+    assert.equal(getCanonicalUrl(route), expected);
+    assert.deepEqual([...html.matchAll(/<link rel="canonical" href="([^"]+)"/g)].map((m) => m[1]), [expected]);
+    assert.deepEqual([...html.matchAll(/<meta property="og:url" content="([^"]+)"/g)].map((m) => m[1]), [expected]);
+    const description = html.match(/<meta name="description" content="([^"]+)"/)?.[1];
+    assert.ok(description && !descriptions.has(description), `Missing or duplicate description on ${route.path}`);
+    descriptions.add(description);
+
+    const markup = html.match(/<script type="application\/ld\+json" data-route-json-ld="true">([^<]+)<\/script>/)?.[1];
+    assert.ok(markup, `Missing JSON-LD on ${route.path}`);
+    const entities = JSON.parse(markup) as Array<Record<string, unknown>>;
+    const page = entities.find((entity) => entity["@type"] === "WebPage" || entity["@type"] === "CollectionPage");
+    assert.equal(page?.url, expected);
+    for (const entity of entities) {
+      if (entity["@type"] === "Article" || entity["@type"] === "HowTo") {
+        assert.equal(entity.mainEntityOfPage, expected);
+      }
+      if (entity["@type"] === "SoftwareApplication" || entity["@type"] === "WebApplication") {
+        assert.equal(entity.url, expected);
+      }
+    }
+    const website = entities.find((entity) => entity["@type"] === "WebSite");
+    if (route.path === "/") {
+      assert.deepEqual(website?.potentialAction, {
+        "@type": "SearchAction",
+        name: "Search guides",
+        target: "https://fanficbinder.com/guides/?q={search_term_string}",
+        "query-input": "required name=search_term_string",
+      });
+    }
+    const pageReferences = [...markup.matchAll(/https:\/\/fanficbinder\.com[^"#]*(?:#[^"]+)?(?=")/g)];
+    for (const [reference] of pageReferences) {
+      if (reference === "https://fanficbinder.com/guides/?q={search_term_string}" && route.path === "/") continue;
+      assert.ok(expectedUrls.includes(reference.split("#", 1)[0]), `Noncanonical JSON-LD URL: ${reference}`);
+    }
+    const destinations = [...html.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g)].map((m) => m[1]);
+    for (const destination of destinations) {
+      if (destination.startsWith("/") || destination.startsWith(origin + "/")) {
+        const pathname = new URL(destination, origin).pathname;
+        assert.ok(expectedPaths.includes(pathname), `Invalid public page link ${destination} on ${route.path}`);
+      }
+    }
+  }
+
+  for (const file of ["llms.txt", "llms-full.txt"]) {
+    const contents = fs.readFileSync(path.join(repoRoot, "dist/public", file), "utf8");
+    const references = [...contents.matchAll(/https:\/\/fanficbinder\.com[^\s]*/g)].map((m) => m[0]);
+    assert.ok(references.every((url) => expectedUrls.includes(url)), `Noncanonical or unknown URL in ${file}`);
+    const required = file === "llms-full.txt" ? expectedUrls : expectedUrls.filter((url) => url.startsWith(origin + "/tools/"));
+    assert.ok(required.every((url) => references.includes(url)), `Missing route from ${file}`);
+  }
+}
+
+function testToolsFoundation() {
+  const routes = Object.values(seoRoutes);
+  const ids = tools.map((tool) => tool.id);
+  const destinations = tools.map((tool) => tool.href);
+  assert.equal(new Set(ids).size, ids.length, "Tool identifiers must be unique");
+  assert.equal(new Set(destinations).size, destinations.length, "Tool destinations must be unique");
+  for (const tool of tools) {
+    assert.match(tool.id, /^[a-z][a-z0-9-]*$/);
+    assert.match(tool.href, /^\/(?:[a-z0-9-]+\/)*$/);
+    assert.ok(routes.some((route) => (route.path === "/" ? "/" : route.path + "/") === tool.href), "Every tool needs a published SEO route");
+    assert.ok(tool.name.trim() && tool.description.trim() && tool.category.trim());
+    assert.ok(["book-open", "calculator", "sparkles"].includes(tool.icon));
+  }
+  assert.deepEqual(ids, ["converter", "reading-calculator", "fanfiction-wrapped", "fanfiction-recommendation-card", "epub-inspector", "epub-metadata-editor", "epub-cover-changer"], "Advertise only published tools");
+  assert.equal(tools[0].href, "/");
+  assert.match(tools[0].name, /EPUB and Reader Mode/);
+  assert.deepEqual(featuredAdditionalTools.map((tool) => tool.id), ["reading-calculator", "fanfiction-wrapped", "fanfiction-recommendation-card", "epub-inspector", "epub-metadata-editor", "epub-cover-changer"]);
+
+  for (const file of ["client/src/App.tsx", "client/src/PrerenderApp.tsx"]) {
+    const source = fs.readFileSync(path.join(repoRoot, file), "utf8");
+    assert.match(source, /<Route path="\/tools" component=\{Tools\} \/>/);
+  }
+  const html = readRouteHtml("/tools");
+  assert.ok(html.includes(`rel="canonical" href="${getCanonicalUrl(seoRoutes.tools)}"`));
+  for (const attribute of ['name="description"', 'property="og:description"', 'name="twitter:description"']) {
+    assert.ok(html.includes(`${attribute} content="${seoRoutes.tools.description}"`));
+  }
+  assert.match(html, /<!--\$-->/, "Prerender must include App's Suspense hydration boundary");
+  const main = fs.readFileSync(path.join(repoRoot, "client/src/main.tsx"), "utf8");
+  assert.match(main, /case "\/tools":\s+await import\("@\/pages\/tools"\)/);
+  assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
+  assert.match(html, /aria-current="page"[^>]*>Tools<\/a>/);
+  assert.match(html, /EPUB Tools/);
+  for (const tool of tools) {
+    assert.ok(html.includes(tool.name.replace(/&/g, "&amp;")));
+    assert.ok(html.includes(tool.description));
+    assert.ok(html.includes(`href="${tool.href}"`));
+  }
+  assert.match(html, /Reading Tools/);
+  assert.doesNotMatch(html, /coming soon|disabled|Cover and Design Tools|Bookbinding Tools|Library and Organization Tools/i);
+  assert.match(html, /Choose the right reading format/);
+  assert.match(html, /href="\/guides\/"/);
+  assert.match(html, /href="\/privacy\/"/);
+  assert.equal(getCanonicalUrl(seoRoutes.tools), "https://fanficbinder.com/tools/");
+  const structured = getSeoJsonLd(seoRoutes.tools);
+  assert.ok(structured.some((item) => item["@type"] === "CollectionPage"));
+  const list = structured.find((item) => item["@type"] === "ItemList");
+  assert.deepEqual(list?.itemListElement, tools.map((tool, index) => ({
+    "@type": "ListItem", position: index + 1, name: tool.name, url: `https://fanficbinder.com${tool.href}`,
+  })));
+  for (const route of routes) {
+    assert.match(readRouteHtml(route.path), /href="\/tools\/"/);
+  }
+  const home = readRouteHtml("/");
+  assert.ok(home.indexOf("The FanFicBinder toolkit") > home.indexOf("Build your offline reading file"));
+  assert.doesNotMatch(home, /Featured tools/);
+  assert.ok(home.includes(`>${tools[1].name}</h3>`));
+  assert.ok(!home.includes(`>${tools[0].name}</h3>`), "Do not recommend the converter as an additional tool");
+  for (const file of ["llms.txt", "llms-full.txt", "sitemap.xml"]) {
+    assert.ok(fs.readFileSync(path.join(repoRoot, "dist/public", file), "utf8").includes("https://fanficbinder.com/tools/"));
+  }
+}
+
+function testReadingCalculatorPage() {
+  const route = seoRoutes.readingCalculator;
+  const html = readRouteHtml(route.path);
+  assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
+  assert.match(html, /Fanfiction Reading Calculator/);
+  assert.match(html, /for="story-words"/);
+  assert.match(html, /id="story-words"[^>]*value=""/);
+  assert.match(html, /for="reading-speed"/);
+  assert.match(html, /Reading progress/);
+  assert.match(html, /Reading deadline planner/);
+  assert.match(html, /Listening time/);
+  assert.match(html, /Multiple stories/);
+  assert.match(html, /Share your reading stats/);
+  assert.match(html, /not affiliated with Archive of Our Own/);
+  assert.match(html, /not universal publishing standards/);
+  assert.match(html, /href="\/tools\/"/);
+  assert.match(html, /href="\/"/);
+  assert.ok(html.includes(`rel="canonical" href="${getCanonicalUrl(route)}"`));
+  for (const attribute of ['name="description"', 'property="og:description"', 'name="twitter:description"']) {
+    assert.ok(html.includes(`${attribute} content="${route.description}"`));
+  }
+  assert.ok(getSeoJsonLd(route).some((item) => item["@type"] === "WebApplication"));
+  const table = html.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1].replace(/<!--.*?-->/g, "");
+  assert.ok(table);
+  const rows = Array.from(table.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g), (match) => match[1].replace(/<[^>]*>/g, ""));
+  const counts = [1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000];
+  assert.equal(rows.length, counts.length);
+  counts.forEach((words, index) => {
+    const estimate = calculateReading({ words, readingWpm: 250, dailyMinutes: 30 });
+    assert.equal(rows[index], `${formatNumber(words)}${formatDuration(estimate.readingMinutes)}${formatNumber(estimate.pagesMin)}–${formatNumber(estimate.pagesMax)}`);
+  });
+  for (const file of ["client/src/App.tsx", "client/src/PrerenderApp.tsx"]) {
+    assert.match(fs.readFileSync(path.join(repoRoot, file), "utf8"), /<Route path="\/tools\/reading-calculator" component=\{ReadingCalculator\} \/>/);
+  }
+  const main = fs.readFileSync(path.join(repoRoot, "client/src/main.tsx"), "utf8");
+  assert.match(main, /case "\/tools\/reading-calculator":\s+await import\("@\/pages\/reading-calculator"\)/);
+  for (const file of ["sitemap.xml", "llms.txt", "llms-full.txt"]) {
+    assert.ok(fs.readFileSync(path.join(repoRoot, "dist/public", file), "utf8").includes(getCanonicalUrl(route)));
+  }
+  assert.doesNotMatch(html, /maximum-scale=1|user-scalable=no/);
+}
+
+function testRecapPrerender() {
+  const route = seoRoutes.fanfictionWrapped;
+  const html = readRouteHtml(route.path);
+  assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
+  assert.match(html, /Your recap studio/);
+  assert.match(html, /Favorite relationship or pairing/);
+  assert.match(html, /Dark Academia/);
+  assert.match(html, /Romantic Fantasy/);
+  assert.match(html, /Minimalist Literary/);
+  assert.match(html, /Celestial/);
+  assert.match(html, /not an AO3 history importer/);
+  assert.match(html, /80,000/);
+  assert.match(html, /No personal data is prerendered/);
+  assert.match(html, /id="recap-words"[^>]*value=""/);
+  assert.match(html, /id="recap-year"[^>]*value=""/);
+  assert.doesNotMatch(html, /<canvas|EXAMPLE DATA|Your reading passed one million/);
+  assert.ok(html.includes(`rel="canonical" href="${getCanonicalUrl(route)}"`));
+  for (const attribute of ['name="description"', 'property="og:description"', 'name="twitter:description"']) {
+    assert.ok(html.includes(`${attribute} content="${route.description}"`));
+  }
+  assert.ok(getSeoJsonLd(route).some((item) => item["@type"] === "WebApplication"));
+  assert.match(html, /href="\/tools\/reading-calculator\/"/);
+  assert.match(readRouteHtml("/tools/reading-calculator"), /href="\/tools\/fanfiction-wrapped\/"/);
+  for (const page of ["/", "/tools"]) assert.match(readRouteHtml(page), /href="\/tools\/fanfiction-wrapped\/"/);
+  for (const file of ["client/src/App.tsx", "client/src/PrerenderApp.tsx"]) {
+    assert.match(fs.readFileSync(path.join(repoRoot, file), "utf8"), /<Route path="\/tools\/fanfiction-wrapped" component=\{FanfictionWrapped\} \/>/);
+  }
+  assert.match(fs.readFileSync(path.join(repoRoot, "client/src/main.tsx"), "utf8"), /case "\/tools\/fanfiction-wrapped":\s+await import\("@\/pages\/fanfiction-wrapped"\)/);
+  for (const file of ["sitemap.xml", "llms.txt", "llms-full.txt"]) {
+    assert.ok(fs.readFileSync(path.join(repoRoot, "dist/public", file), "utf8").includes(getCanonicalUrl(route)));
+  }
+}
+
+function testRecommendationPrerender() {
+  const route = seoRoutes.recommendationCard;
+  const html = readRouteHtml(route.path);
+  assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
+  for (const text of ["Story details", "Minimalist Literary", "Dark Academia", "Romantic Fantasy",
+    "Fandom Editorial", "Reading Rec Card", "The Cartographer of Quiet Stars", "Tumblr or Discord"]) {
+    assert.ok(html.includes(text));
+  }
+  assert.match(html, /id="rec-title"[^>]*value=""/);
+  assert.match(html, /href="\/tools\/reading-calculator\/"/);
+  assert.ok(getSeoJsonLd(route).some((item) => item["@type"] === "WebApplication"));
+  assert.match(html, /<canvas[^>]*class="hidden"[^>]*>/);
+  assert.doesNotMatch(html, /https:\/\/example\.com\/stories\//);
+  for (const file of ["client/src/App.tsx", "client/src/PrerenderApp.tsx"]) {
+    assert.match(fs.readFileSync(path.join(repoRoot, file), "utf8"), /<Route path="\/tools\/fanfiction-recommendation-card" component=\{RecommendationCard\} \/>/);
+  }
+  assert.match(fs.readFileSync(path.join(repoRoot, "client/src/main.tsx"), "utf8"), /case "\/tools\/fanfiction-recommendation-card":\s+await import\("@\/pages\/fanfiction-recommendation-card"\)/);
+  for (const page of ["/", "/tools"]) assert.ok(readRouteHtml(page).includes(`href="${route.path}/"`));
+  for (const file of ["sitemap.xml", "llms.txt", "llms-full.txt"]) {
+    assert.ok(fs.readFileSync(path.join(repoRoot, "dist/public", file), "utf8").includes(getCanonicalUrl(route)));
+  }
+}
+
+function testEpubInspectorPrerender() {
+  const route = seoRoutes.epubInspector;
+  const html = readRouteHtml(route.path);
+  assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
+  assert.match(html, /Choose EPUB file/);
+  assert.match(html, /not uploaded/);
+  assert.match(html, /How to count words in an EPUB/);
+  assert.match(html, /href="\/tools\/reading-calculator\/"/);
+  assert.ok(getSeoJsonLd(route).some((item) => item["@type"] === "WebApplication"));
+  for (const page of ["/", "/tools"]) assert.ok(readRouteHtml(page).includes(`href="${route.path}/"`));
+  for (const file of ["client/src/App.tsx", "client/src/PrerenderApp.tsx"]) {
+    assert.match(fs.readFileSync(path.join(repoRoot, file), "utf8"), /<Route path="\/tools\/epub-inspector" component=\{EpubInspector\} \/>/);
+  }
+  assert.match(fs.readFileSync(path.join(repoRoot, "client/src/main.tsx"), "utf8"), /case "\/tools\/epub-inspector":\s+await import\("@\/pages\/epub-inspector"\)/);
+  for (const file of ["sitemap.xml", "llms.txt", "llms-full.txt"]) {
+    assert.ok(fs.readFileSync(path.join(repoRoot, "dist/public", file), "utf8").includes(getCanonicalUrl(route)));
+  }
+}
+
+function testEpubMetadataEditorPrerender() {
+  const route = seoRoutes.epubMetadataEditor;
+  const html = readRouteHtml(route.path);
+  assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
+  assert.match(html, /EPUB Metadata Editor/);
+  assert.match(html, /Your EPUB is edited on your device/);
+  assert.match(html, /The original file remains unchanged/);
+  assert.match(html, /How to edit EPUB metadata/);
+  assert.match(html, /What you can edit/);
+  assert.match(html, /does not remove DRM/);
+  assert.ok(html.includes(`rel="canonical" href="${getCanonicalUrl(route)}"`));
+  for (const attribute of ['name="description"', 'property="og:description"', 'name="twitter:description"']) {
+    assert.ok(html.includes(`${attribute} content="${route.description}"`));
+  }
+  assert.ok(getSeoJsonLd(route).some((item) => item["@type"] === "WebApplication"));
+  for (const file of ["client/src/App.tsx", "client/src/PrerenderApp.tsx"]) {
+    assert.match(fs.readFileSync(path.join(repoRoot, file), "utf8"), /<Route path="\/tools\/epub-metadata-editor" component=\{EpubMetadataEditor\} \/>/);
+  }
+  assert.match(fs.readFileSync(path.join(repoRoot, "client/src/main.tsx"), "utf8"), /case "\/tools\/epub-metadata-editor":\s+await import\("@\/pages\/epub-metadata-editor"\)/);
+  for (const page of ["/", "/tools", "/tools/epub-inspector", "/tools/reading-calculator"]) {
+    assert.ok(readRouteHtml(page).includes(`href="${route.path}/"`), `${page} should link to the EPUB metadata editor`);
+  }
+  for (const file of ["sitemap.xml", "llms.txt", "llms-full.txt"]) {
+    assert.ok(fs.readFileSync(path.join(repoRoot, "dist/public", file), "utf8").includes(getCanonicalUrl(route)));
+  }
+}
+
+function testEpubCoverChangerPrerender() {
+  const route = seoRoutes.epubCoverChanger;
+  const html = readRouteHtml(route.path);
+  assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
+  assert.match(html, /EPUB Cover Changer/);
+  assert.match(html, /How to change an EPUB cover/);
+  assert.match(html, /embedded library cover/i);
+  assert.match(html, /interior cover page/i);
+  assert.match(html, /JPEG and PNG/);
+  assert.match(html, /Fit or Fill/);
+  assert.match(html, /Transparent background/);
+  assert.match(html, /WebP, GIF, SVG/);
+  assert.match(html, /compatible AO3 EPUBs/);
+  assert.match(html, /up to 8 MiB/);
+  assert.match(html, /8 megapixels/);
+  assert.match(html, /Your EPUB and cover image stay on your device/);
+  assert.ok(html.includes(`rel="canonical" href="${getCanonicalUrl(route)}"`));
+  for (const attribute of ['name="description"', 'property="og:description"', 'name="twitter:description"']) {
+    assert.ok(html.includes(`${attribute} content="${route.description}"`));
+  }
+  assert.ok(getSeoJsonLd(route).some((item) => item["@type"] === "WebApplication"));
+  for (const file of ["client/src/App.tsx", "client/src/PrerenderApp.tsx"]) {
+    assert.match(fs.readFileSync(path.join(repoRoot, file), "utf8"), /<Route path="\/tools\/epub-cover-changer" component=\{EpubCoverChanger\} \/>/);
+  }
+  assert.match(fs.readFileSync(path.join(repoRoot, "client/src/main.tsx"), "utf8"), /case "\/tools\/epub-cover-changer":\s+await import\("@\/pages\/epub-cover-changer"\)/);
+  for (const page of ["/", "/tools", "/tools/epub-inspector", "/tools/epub-metadata-editor"]) {
+    assert.ok(readRouteHtml(page).includes(`href="${route.path}/"`), `${page} should link to the EPUB Cover Changer`);
+  }
+  for (const file of ["sitemap.xml", "llms.txt", "llms-full.txt"]) {
+    assert.ok(fs.readFileSync(path.join(repoRoot, "dist/public", file), "utf8").includes(getCanonicalUrl(route)));
+  }
 }
 
 function testCrawlerArtifacts() {
@@ -783,6 +1164,19 @@ function testCrawlerArtifacts() {
   assert.match(llmsFull, /Indexable routes/);
 }
 
+testAnalyticsUrlPrivacy(fs.readFileSync(path.join(repoRoot, "client/index.html"), "utf8"));
+runReadingCalculatorTests();
+runReadingCalculatorAnalyticsTests();
+runFanfictionRecapTests();
+await runRecapCardTests();
+runRecapAnalyticsTests();
+runRecommendationTests();
+await runRecommendationCardTests();
+runEpubSummaryTests();
+await runEpubSessionTests();
+await runEpubContentTests();
+await runEpubPackageTests();
+runEpubMetadataValidationTests();
 testChapterHelpers();
 testSanitizerFallback();
 await testProxySecurityBoundaries();
@@ -805,7 +1199,15 @@ testRelatedGuideRoutes();
 testCorrectedGuideClaims();
 testHomeHeadingSemantics();
 testPrerenderOutput();
-testSitemapMatchesSeoRegistry();
+testCanonicalPublicUrls();
+testPublicDiscoveryCoverage();
 testCrawlerArtifacts();
+testToolsFoundation();
+testReadingCalculatorPage();
+testRecapPrerender();
+testRecommendationPrerender();
+testEpubInspectorPrerender();
+testEpubMetadataEditorPrerender();
+testEpubCoverChangerPrerender();
 
 console.log("Targeted tests passed.");

@@ -8,6 +8,27 @@ async function preloadCurrentRoute(pathname: string) {
   // Normalize so "/guides/" matches "/guides". Query strings never reach here.
   const path = pathname.replace(/\/+$/, "") || "/";
   switch (path) {
+    case "/tools/epub-inspector":
+      await import("@/pages/epub-inspector");
+      break;
+    case "/tools/epub-metadata-editor":
+      await import("@/pages/epub-metadata-editor");
+      break;
+    case "/tools/epub-cover-changer":
+      await import("@/pages/epub-cover-changer");
+      break;
+    case "/tools/fanfiction-recommendation-card":
+      await import("@/pages/fanfiction-recommendation-card");
+      break;
+    case "/tools/fanfiction-wrapped":
+      await import("@/pages/fanfiction-wrapped");
+      break;
+    case "/tools/reading-calculator":
+      await import("@/pages/reading-calculator");
+      break;
+    case "/tools":
+      await import("@/pages/tools");
+      break;
     case "/about":
       await import("@/pages/about");
       break;

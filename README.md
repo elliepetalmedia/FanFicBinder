@@ -34,6 +34,153 @@ The site ships prerendered public guides for:
 2. Clean the chapter content with Mozilla Readability where possible.
 3. Export the binder as EPUB or Reader Mode HTML.
 
+## Tools directory and adding a tool
+
+`/tools` lists published utilities from `client/src/lib/tools.ts`. The homepage
+uses the same registry for featured additional tools; the converter remains at `/`.
+Categories appear only when a registered tool uses them.
+
+To add the next standalone tool:
+
+1. Implement its page using `PublicPageShell` and `useSEO`. Compose `PublicSection`
+   blocks around the interface, instructions, explanation, and limitations as needed.
+   Include a link back to `/tools/`, a contextual converter link to `/`, and relevant
+   privacy disclosures. `ToolLinks` can render related registry entries.
+2. Add its metadata to `seoRoutes` in `client/src/lib/seo.ts`, a lazy route in
+   `client/src/App.tsx`, its preload in `client/src/main.tsx`, and the matching
+   static route in `client/src/PrerenderApp.tsx`.
+   The existing build generates its HTML, sitemap, and full LLM discovery entry.
+3. Register the working destination in `client/src/lib/tools.ts` with a unique
+   kebab-case ID, name, description, category, and icon. Extend the typed icon map
+   in `ToolLinks` if needed. Set `featured: true` to recommend it below the homepage
+   converter. Do not register unreleased tools.
+4. Update the published tool inventory assertion in `tests/targeted.test.ts`, add focused
+   behavior coverage, and run `npm run check`, `npm run build`, then
+   `npm run test:targeted` (the tests inspect generated production output).
+
+The registry describes available tools; the SEO registry remains authoritative for
+page metadata and prerender discovery. Keep router and SEO registry paths
+slash-free (except for root). Use `getCanonicalPath` for public page links and
+`getCanonicalPageUrl` for absolute page links or share attribution. Public page
+URLs end in a slash. Add any link query or fragment after formatting the
+page path. Keep asset, download, API, and external URLs separate. The tool
+registry loads no browser APIs or tool implementations.
+
+## Fanfiction Reading Calculator
+
+`/tools/reading-calculator` runs entirely in the browser. It shares pure math in
+`client/src/lib/readingCalculator.ts` with the binder estimate and prerendered
+reference table. Defaults are 250 reading WPM, 30 daily minutes, and 150 narration
+WPM at 1× playback. Pages use 250–300 words; reference novels use 80,000 words.
+
+Limits: 0–1 billion whole words per story and combined; 50 story entries; optional
+1–1 million whole chapters (no more than words for a nonempty story); reading and
+narration speeds 1–2,000 WPM; daily reading 1–1,440 minutes; playback 0.25–4× in
+the engine with practical presets in the UI; deadline 1–36,500 whole days; progress
+0–100% or whole words up to the total. Commas and grouped spaces are accepted in
+word counts. Invalid inputs hide affected results. Percentage progress keeps
+fractional precision; rounding happens only for display, pages, and reading days.
+
+No calculator inputs are persisted or passed in URLs. The binder uses a plain
+calculator link, and copying requires an explicit click; unavailable clipboard
+access exposes selectable text instead. Optional sharing statistics can be omitted.
+
+The existing GA4 tag receives only four fixed event names: `reading_calculator_used`
+on the first field blur/preset selection with valid nonzero estimates per mounted
+page; `reading_plan_created` on the first valid deadline blur per page;
+`reading_stats_copied` after each successful clipboard copy; and
+`calculator_to_converter` on the contextual converter invitation. Event payloads
+contain only the stream ID, canonical calculator page URL, and an empty referrer;
+no inputs, results, or content are accepted by the event helper. Analytics failures
+are nonfatal. No events fire from rendering or hydration.
+
+## Fanfiction Wrapped and Reading Recap
+
+`/tools/fanfiction-wrapped` is an aggregate-entry recap studio. Personal inputs stay
+in React state; example data is a separate read-only source. Reloading clears the
+draft. No statistics are passed in URLs or automatically transferred between tools.
+Individual story entry and local draft persistence are intentionally deferred.
+
+`fanfictionRecap.ts` validates optional inputs and derives supported statistics,
+reusing the Reading Calculator's word/page/time calculations. Blank is distinct
+from zero. Average completed-story length requires explicit confirmation that the
+word total covers the full lengths of exactly the completed stories counted.
+Annual/monthly/custom periods use actual day counts, including leap years; custom
+monthly frequencies use an explicitly disclosed average Gregorian month. All-time
+recaps omit frequency averages. The current year is set only in the browser.
+
+Limits: 1 billion words, 1 million stories/chapters/fandoms, 1–2,000 reading WPM,
+60 graphemes per favorite, 80 for a custom heading, years 1–9999, and 1–8 displayed
+statistics. Malformed dates, contradictory compatible totals, control characters,
+unsafe or out-of-range counts, and unreadable layouts are rejected.
+
+The shared `recapCard.ts` Canvas renderer produces both the preview and PNG export
+at 1080×1080 or 1080×1920. Dark Academia, Romantic Fantasy, Minimalist Literary, and
+Celestial use original procedural art and system fonts; no remote assets are
+required for rendering. Selected statistics are the sole source for image/text
+sharing. Generic filenames contain only the format. Temporary download URLs are
+revoked after a short delay so browsers have time to accept the download.
+
+GA4 recap events accept no user parameters. `fanfic_recap_started` fires once at
+the first valid Generate or Try example action per mounted page;
+`fanfic_recap_generated` only follows a successful explicitly requested render;
+`fanfic_recap_image_downloaded` means an accepted download request, not a saved
+file; `fanfic_recap_text_copied` follows clipboard success;
+`fanfic_recap_share_completed` follows resolution of the device share operation,
+not proof of publication; `fanfic_recap_to_calculator` is the contextual link.
+All carry only the fixed stream ID/canonical URL and an empty referrer. Preview
+updates do not fire events. Analytics failures are nonfatal.
+
+## Fanfiction Recommendation Card Generator
+
+`/tools/fanfiction-recommendation-card` uses browser-only state and a recommendation-specific Canvas renderer. The live canvas is the source of the 1080×1080, 1080×1350, and 1080×1920 PNGs. Five original templates use system fonts. The Reading Calculator supplies the shared estimates. The studio works independently of Fanfiction Wrapped.
+
+The model supports a title-only card and distinguishes omitted, explicitly unknown, and creator-provided metadata. The author is optional and story links are opt-in for sharing. The editor accepts complete HTTP or HTTPS URLs without embedded credentials and does not retrieve them. The same selected fields supply the image, plain text, Markdown, and device share.
+
+Limits include 120 characters for titles and fandoms/pairings, 80 for authors, 60 for source and custom rating, 500 for reviews, 12 tags of 40 characters, eight warnings of 120 characters, 2,048 characters for URLs, one billion words, and one million chapters. If selected text exceeds the layout budget, use a taller layout, shorten the text, or omit optional fields.
+
+Recommendation analytics send only fixed event names, the canonical tool URL and an empty referrer. Generation fires on a successful explicitly requested render. Download records a browser download request, copy requires clipboard success, and share requires the device operation to resolve. Drafts are cleared when the editor unmounts or reloads.
+
+Image upload is deferred to keep the core studio independent of image decoding and memory validation. QR codes are deferred because the project has no existing, verified local encoder. Use the optional printed link or the full original link in text output.
+
+## EPUB Inspector
+
+`/tools/epub-inspector` inspects one EPUB on the device. A cancellable module worker opens the ZIP and transfers one requested entry at a time. The inspector checks ZIP structure before extracting any reading documents, then incrementally reads them using the browser’s native raw DEFLATE stream or ZIP STORE. The ZIP layer and read-only package discovery are reusable independently of the tool page.
+
+JSZip 3.10.1 remains in the exporter and synthetic test fixtures. Its usual extraction API accumulates output before returning it, so the inspector uses native streaming with a measured output budget instead. The archive limits are 64 MiB of input, 5,000 entries, 16 MiB per entry, 64 MiB of extracted bytes, and paths of up to 1,024 bytes and 64 segments. Extraction checks the ZIP CRC for each entry it reads. The archive budget allows up to 10 seconds for a read and 30 seconds for the archive session, with a 45-second overall inspection deadline. Browsers without raw DEFLATE support can still open ZIP STORE entries.
+
+EPUB package and reading markup is interpreted as detached XML and is never inserted into the page. Control XML and individual reading documents are limited to 2 MiB each, and reading documents have a 32 MiB aggregate budget. Reading documents also have a 30,000-markup-token preflight cap. The tool counts unique eligible linear spine documents, excludes recognized navigation and cover documents, and displays partial counts when some selected content cannot be counted. Segmentation uses `Intl.Segmenter` when available, with a Unicode letter and number fallback. It yields between segments of up to 32,768 characters and skips documents with an unbroken run past 8,192 characters. Reading estimates reuse the Reading Calculator assumptions.
+
+The inspector is for supported EPUB 2 and 3 publications. Multiple renditions, encrypted ZIP entries, protected content, split ZIPs, and ZIP64 are unsupported. Image-only books have no OCR. A declared cover is reported even when a preview is unavailable. Static JPEG, PNG, and WebP previews allow up to 8 MiB, 4,096 pixels on either side and 8 million pixels total. A small re-encoded thumbnail drops embedded image metadata. Files and results are temporary. Summary metadata is opt-in and analytics accept fixed interaction names only.
+
+Parser references: [EPUB 3.3](https://www.w3.org/TR/epub-33/), [EPUB 2 OPF](https://idpf.org/epub/20/spec/OPF_2.0.1_draft.htm), the legacy [OCF media registration](https://www.rfc-editor.org/rfc/rfc4839.html), [JSZip limitations](https://raw.githubusercontent.com/Stuk/jszip/v3.10.1/documentation/limitations.md), and [EPUBCheck](https://github.com/w3c/epubcheck).
+
+Run the archive-specific checks with `node --import tsx --test tests/epubArchive.test.ts`. The targeted suite covers discovery, package path and XML guards, word counting, summary privacy, and worker cancellation.
+
+## EPUB Metadata Editor
+
+`/tools/epub-metadata-editor` edits a single EPUB 2 or EPUB 3 publication on-device. The editor previews changes to the primary title, authors, description, language, subjects, publisher, publication date, and supported series metadata. It edits straightforward EPUB 3 series collections and Calibre series metadata, including fractional positions. Reading applications may cache metadata or ignore some fields. Reimport the edited copy to refresh its library entry.
+
+The editor reuses bounded ZIP reads and namespace-aware package discovery from the inspector. It edits selected nodes in the original OPF and checks the reopened package, required metadata, and identifier relationship. A dedicated export worker repackages with JSZip, verifies the physical first stored `mimetype` entry, and checks the contents of every resource using SHA-256. The output preserves book content and archive paths while allowing ZIP compression and bookkeeping to change. Export requires a browser with Web Crypto on a secure origin and support for raw DEFLATE when reading compressed entries.
+
+The editor supports UTF-8 XML 1.0, with limits of 2 MiB per control XML document and 1,000 top-level metadata elements. ZIP limits are 64 MiB compressed and expanded, 16 MiB per resource, and 5,000 entries. Input reading uses the inspector worker deadline. Export has a separate 90-second deadline. Signed publications, encryption declarations (including font obfuscation), container rights management, multiple renditions, and ambiguous resource references are refused. Ambiguous fields and fields with complex dependent metadata are read-only or may require preserving their existing relationships.
+
+Files, drafts, and generated EPUBs are held in memory. Analytics accept fixed event names and a static route only. An applied-edit and generated-export event each follow successful verification. A download event records a browser request. Run archive checks with `node --import tsx --test tests/epubArchive.test.ts tests/epubMetadataArchive.test.ts` and run the production build before `npm run test:targeted` to verify discovery output.
+
+Run the DOM mutation tests with `node --import tsx --test tests/epubMetadataDom.test.ts` using a development copy of jsdom. Set `FANFICBINDER_TEST_JSDOM` to its package path when using a shared toolkit installation.
+
+## EPUB Cover Changer
+
+`/tools/epub-cover-changer` adds or replaces embedded covers in supported single-package EPUB 2 and EPUB 3 books. It previews recognized safe raster covers and supports JPEG or PNG replacements, original or portrait cover proportions, Fit or Fill, crop positioning, background color, optional PNG transparency, and three resolution limits. The default preserves source detail without enlarging the image. The preview shows the encoded image bytes that will be embedded.
+
+The tool checks EPUB 3 manifest cover properties, EPUB 2 cover metadata and guide references, and supported EPUB 3 cover landmarks. It reuses the inspector’s archive and preview safeguards and the metadata editor’s package validation. A simple linked XHTML cover can follow the new artwork. When an identified interior cover is too complex for a safe change, the user can explicitly choose an embedded-library-cover edit. Adding an embedded cover preserves the original reading order. Shared original artwork stays at its existing path.
+
+Input and output cover images are limited to 8 MiB, 4,096 pixels per side, and 8 million pixels. The image decoder and encoder have bounded processing deadlines. ZIP limits are 64 MiB compressed and expanded, 16 MiB per resource, and 5,000 entries. A dedicated worker repacks authorized resources and checks the ZIP, entry inventory, and resource digests before the browser verifies the OPF and the embedded image. Signed, encrypted, rights-managed, fixed-layout, and multiple-rendition books are excluded. Ambiguous cover structures are reported before editing.
+
+Selected files and generated output stay in memory on the device. The five analytics events record file selection, accepted image selection, verified export, download request, or export failure with the fixed tool route. Reader display can vary, and some ebook libraries need the downloaded copy to be reimported.
+
+Run the focused checks with `node --import tsx --test tests/coverImage.test.ts tests/epubCover.test.ts tests/epubMetadataArchive.test.ts`. The cover mutation tests use the same development jsdom setup as the metadata editor tests.
+
 ## Tech Stack
 
 - Frontend: React, TypeScript, Tailwind CSS

@@ -35,7 +35,7 @@ export default function SaveWebFictionForEreaderGuide() {
 
       <PublicSection title="Next step after export">
         <p>
-          Once the file is ready, follow the <Link href="/guides/epub-to-ereader" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> or the <Link href="/guides/send-epub-to-kindle" className="text-primary hover:text-primary/80">Send EPUB to Kindle guide</Link>.
+          Once the file is ready, follow the <Link href="/guides/epub-to-ereader/" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> or the <Link href="/guides/send-epub-to-kindle/" className="text-primary hover:text-primary/80">Send EPUB to Kindle guide</Link>.
         </p>
       </PublicSection>
 

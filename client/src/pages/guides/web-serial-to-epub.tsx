@@ -56,16 +56,16 @@ export default function WebSerialToEpubGuide() {
           <li>Export a partial EPUB if you want to start reading now. You can keep the binder on the same device and browser and add later chapters, then export again.</li>
         </ol>
         <p>
-          For a source with its own whole-work import, use that path instead. The <Link href="/guides/ao3-to-epub" className="text-primary hover:text-primary/80">AO3 to EPUB guide</Link> covers chapter preview and whole-work import, and the <Link href="/guides/royal-road-to-epub" className="text-primary hover:text-primary/80">Royal Road to EPUB guide</Link> covers sequence-friendly Royal Road chapters.
+          For a source with its own whole-work import, use that path instead. The <Link href="/guides/ao3-to-epub/" className="text-primary hover:text-primary/80">AO3 to EPUB guide</Link> covers chapter preview and whole-work import, and the <Link href="/guides/royal-road-to-epub/" className="text-primary hover:text-primary/80">Royal Road to EPUB guide</Link> covers sequence-friendly Royal Road chapters.
         </p>
       </PublicSection>
 
       <PublicSection title="When to stop the automated path">
         <p>
-          Stop if the site returns rate-limit errors, the next page loops incorrectly, or the text extraction becomes unreliable. The <Link href="/guides/when-url-fetching-fails" className="text-primary hover:text-primary/80">URL fetching failure guide</Link> covers the recovery path.
+          Stop if the site returns rate-limit errors, the next page loops incorrectly, or the text extraction becomes unreliable. The <Link href="/guides/when-url-fetching-fails/" className="text-primary hover:text-primary/80">URL fetching failure guide</Link> covers the recovery path.
         </p>
         <p>
-          Do not push through a rate limit by retrying the same sequence repeatedly. Copy the remaining chapters with <Link href="/guides/manual-entry-for-blocked-sites" className="text-primary hover:text-primary/80">Manual Entry</Link> instead, in reading order, starting from the next chapter after the last one already in the binder. The EPUB output is the same, and the chapter order is the part worth protecting.
+          Do not push through a rate limit by retrying the same sequence repeatedly. Copy the remaining chapters with <Link href="/guides/manual-entry-for-blocked-sites/" className="text-primary hover:text-primary/80">Manual Entry</Link> instead, in reading order, starting from the next chapter after the last one already in the binder. The EPUB output is the same, and the chapter order is the part worth protecting.
         </p>
       </PublicSection>
 
@@ -77,7 +77,7 @@ export default function WebSerialToEpubGuide() {
           <strong>What if the next-chapter link breaks halfway through?</strong> Keep the chapters already in the binder, export them if you want to start reading, and add the remaining chapters manually in reading order, starting from the next chapter after the last one already in the binder. Do not restart the whole serial unless the chapter order is actually wrong.
         </p>
         <p>
-          <strong>Can I read a serial offline on Kindle or Kobo?</strong> Yes, once the EPUB is exported. The <Link href="/guides/epub-to-ereader" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> and the <Link href="/guides/send-epub-to-kindle" className="text-primary hover:text-primary/80">Send EPUB to Kindle guide</Link> cover the transfer step after export.
+          <strong>Can I read a serial offline on Kindle or Kobo?</strong> Yes, once the EPUB is exported. The <Link href="/guides/epub-to-ereader/" className="text-primary hover:text-primary/80">EPUB to e-reader guide</Link> and the <Link href="/guides/send-epub-to-kindle/" className="text-primary hover:text-primary/80">Send EPUB to Kindle guide</Link> cover the transfer step after export.
         </p>
       </PublicSection>
 

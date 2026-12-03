@@ -1,0 +1,437 @@
+import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { Download, FileArchive, ImagePlus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { trackEpubCoverEvent } from "@/lib/epubCoverAnalytics";
+import type { CoverSettingsOptions, DecodedCoverImage, PreparedCoverImage } from "@/lib/coverImage";
+import type { CoverBook, CoverBookReview } from "@/lib/epubCoverSession";
+
+const defaultSettings: CoverSettingsOptions = {
+  aspect: "2:3", resolution: "standard", fit: "fit", cropX: 0.5, cropY: 0.5,
+  format: "image/jpeg", background: "#ffffff", allowUpscaling: false,
+};
+const selectStyle = "block min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
+function localError(problem: unknown, fallback: string) {
+  return problem instanceof Error && ["EpubInspectionError", "EpubPackageError", "EpubCoverError", "CoverImageError"].includes(problem.name)
+    ? problem.message : fallback;
+}
+
+function useCoverUrl(blob?: Blob) {
+  const [link, setLink] = useState<{ blob: Blob; url: string }>();
+  useEffect(() => {
+    if (!blob) {
+      setLink(undefined);
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    setLink({ blob, url });
+    return () => URL.revokeObjectURL(url);
+  }, [blob]);
+  return link && link.blob === blob ? link.url : undefined;
+}
+
+function CoverPanel({ title, blob, empty, children, busy }: {
+  title: string; blob?: Blob; empty: string; children?: ReactNode; busy?: boolean;
+}) {
+  const url = useCoverUrl(blob);
+  return <div className="min-w-0 space-y-2">
+    <h4 className="font-semibold">{title}</h4>
+    <div aria-busy={busy} className="flex min-h-36 items-center justify-center overflow-hidden rounded-lg border border-border bg-background p-3 sm:min-h-60">
+      {url ? <img src={url} alt={title} className="h-36 w-full object-contain sm:h-60" />
+        : <p className="max-w-48 text-center text-sm text-muted-foreground">{empty}</p>}
+    </div>
+    {children}
+  </div>;
+}
+
+function metrics(width?: number, height?: number, format?: string, bytes?: number) {
+  return [format?.replace(/^image\//, "").toUpperCase(), width && height ? `${width} × ${height} px` : undefined,
+    bytes !== undefined ? `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(bytes / 1024)} KiB` : undefined]
+    .filter(Boolean).join(" · ");
+}
+
+export function EpubCoverForm() {
+  const [book, setBook] = useState<CoverBook>();
+  const [image, setImage] = useState<DecodedCoverImage>();
+  const [settings, setSettings] = useState(defaultSettings);
+  const [preview, setPreview] = useState<{ image: DecodedCoverImage; settings: CoverSettingsOptions; output: PreparedCoverImage }>();
+  const [libraryOnly, setLibraryOnly] = useState(false);
+  const [review, setReview] = useState<CoverBookReview>();
+  const [generated, setGenerated] = useState<{ blob: Blob; filename: string }>();
+  const [busy, setBusy] = useState<"book" | "image" | "review" | "export">();
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [previewError, setPreviewError] = useState("");
+  const [dragTarget, setDragTarget] = useState<"book" | "image">();
+  const request = useRef<AbortController | undefined>(undefined);
+  const bitmap = useRef<DecodedCoverImage | undefined>(undefined);
+  const renderQueue = useRef(Promise.resolve());
+  const bookControl = useRef<HTMLInputElement>(null);
+  const imageControl = useRef<HTMLInputElement>(null);
+  const bookPicker = useRef<HTMLButtonElement>(null);
+  const workHeading = useRef<HTMLHeadingElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const errorNotice = useRef<HTMLParagraphElement>(null);
+  const downloadUrl = useRef<{ url: string; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);
+  const output = image && preview?.image === image && preview.settings === settings ? preview.output : undefined;
+  const editingLocked = busy === "review" || busy === "export";
+
+  function releaseDownload() {
+    if (!downloadUrl.current) return;
+    clearTimeout(downloadUrl.current.timer);
+    URL.revokeObjectURL(downloadUrl.current.url);
+    downloadUrl.current = undefined;
+  }
+
+  useEffect(() => () => {
+    request.current?.abort();
+    bitmap.current?.close();
+    releaseDownload();
+  }, []);
+  useEffect(() => { if (book) workHeading.current?.focus(); }, [book]);
+  useEffect(() => { if (review) reviewHeading.current?.focus(); }, [review]);
+  useEffect(() => { if (error) errorNotice.current?.focus(); }, [error]);
+
+  useEffect(() => {
+    if (!image || !book) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      renderQueue.current = renderQueue.current.then(async () => {
+        try {
+          if (controller.signal.aborted || bitmap.current !== image) return;
+          const { createCoverSettings, renderCoverImage } = await import("@/lib/coverImage");
+          controller.signal.throwIfAborted();
+          const dimensions = createCoverSettings(image, {
+            ...settings, background: settings.format === "image/jpeg" ? settings.background ?? "#ffffff" : settings.background,
+            existingAspectRatio: book.original?.aspect,
+          });
+          const rendered = await renderCoverImage(image, dimensions, { signal: controller.signal });
+          if (!controller.signal.aborted) setPreview({ image, settings, output: rendered });
+        } catch (problem) {
+          if (!controller.signal.aborted) setPreviewError(localError(problem, "Unable to render these cover settings."));
+        }
+      });
+    }, 160);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [book, image, settings]);
+
+  function discardExport() {
+    setReview(undefined);
+    setGenerated(undefined);
+    releaseDownload();
+  }
+
+  function resetPicture() {
+    bitmap.current?.close();
+    bitmap.current = undefined;
+    setImage(undefined);
+    setSettings(defaultSettings);
+    setPreview(undefined);
+    setPreviewError("");
+    setLibraryOnly(false);
+    discardExport();
+  }
+
+  function clearBook(focus = true) {
+    request.current?.abort();
+    request.current = undefined;
+    resetPicture();
+    setBook(undefined);
+    setBusy(undefined);
+    setStatus("");
+    setError("");
+    if (focus) requestAnimationFrame(() => bookPicker.current?.focus());
+  }
+
+  async function chooseBook(file: File) {
+    clearBook(false);
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy("book");
+    setStatus("Inspecting the EPUB cover…");
+    trackEpubCoverEvent("epub_cover_changer_started");
+    try {
+      const { openCoverBook } = await import("@/lib/epubCoverSession");
+      const opened = await openCoverBook(file, controller.signal);
+      if (request.current !== controller || controller.signal.aborted) return;
+      setBook(opened);
+      setStatus("EPUB cover inspection complete.");
+    } catch (problem) {
+      if (request.current !== controller || controller.signal.aborted) return;
+      setStatus("");
+      setError(localError(problem, "Unable to open this EPUB for cover editing."));
+    } finally {
+      if (request.current === controller) {
+        request.current = undefined;
+        setBusy(undefined);
+      }
+    }
+  }
+
+  async function chooseImage(file: File) {
+    if (!book?.discovery.supported || request.current) return;
+    resetPicture();
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy("image");
+    setStatus("Checking and decoding the replacement image…");
+    setError("");
+    try {
+      const { decodeCoverImage } = await import("@/lib/coverImage");
+      controller.signal.throwIfAborted();
+      const decoded = await decodeCoverImage(file, { signal: controller.signal });
+      if (request.current !== controller || controller.signal.aborted) {
+        decoded.close();
+        return;
+      }
+      bitmap.current = decoded;
+      setImage(decoded);
+      setStatus("Replacement image ready to adjust.");
+      trackEpubCoverEvent("epub_cover_image_selected");
+    } catch (problem) {
+      if (request.current !== controller || controller.signal.aborted) return;
+      setStatus("");
+      setError(localError(problem, "Choose a supported, non-animated JPEG or PNG image."));
+    } finally {
+      if (request.current === controller) {
+        request.current = undefined;
+        setBusy(undefined);
+      }
+    }
+  }
+
+  function acceptFiles(files: FileList | null, target: "book" | "image") {
+    if (!files?.length || editingLocked || (target === "image" && busy)) return;
+    if (files.length !== 1) {
+      setError(target === "book" ? "Choose one EPUB at a time." : "Choose one replacement image at a time.");
+      return;
+    }
+    if (target === "book") void chooseBook(files[0]);
+    else void chooseImage(files[0]);
+  }
+
+  function dropHandlers(target: "book" | "image") {
+    return {
+      onDragOver(event: DragEvent<HTMLDivElement>) {
+        if (event.dataTransfer.types.includes("Files")) {
+          event.preventDefault();
+          if (!editingLocked) setDragTarget(target);
+        }
+      },
+      onDragLeave(event: DragEvent<HTMLDivElement>) {
+        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragTarget(undefined);
+      },
+      onDrop(event: DragEvent<HTMLDivElement>) {
+        event.preventDefault();
+        setDragTarget(undefined);
+        acceptFiles(event.dataTransfer.files, target);
+      },
+    };
+  }
+
+  function update<K extends keyof CoverSettingsOptions>(key: K, value: CoverSettingsOptions[K]) {
+    discardExport();
+    setError("");
+    setStatus("");
+    setPreviewError("");
+    setPreview(undefined);
+    setSettings((current) => ({ ...current, [key]: value }));
+  }
+
+  async function reviewChange() {
+    if (!book || !output || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy("review");
+    setError("");
+    try {
+      const { reviewCoverBook } = await import("@/lib/epubCoverSession");
+      controller.signal.throwIfAborted();
+      const proposed = await reviewCoverBook(book, output, libraryOnly, controller.signal);
+      if (request.current === controller && !controller.signal.aborted) setReview(proposed);
+    } catch (problem) {
+      if (request.current === controller && !controller.signal.aborted) setError(localError(problem, "Unable to confirm a safe cover change for this EPUB."));
+    } finally {
+      if (request.current === controller) {
+        request.current = undefined;
+        setBusy(undefined);
+      }
+    }
+  }
+
+  async function generate() {
+    if (!book || !review || !output || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy("export");
+    setStatus("Packing and verifying the new EPUB…");
+    setError("");
+    try {
+      const { exportCoverBook, coverDownloadName } = await import("@/lib/epubCoverSession");
+      const blob = await exportCoverBook(book, review, controller.signal);
+      if (request.current !== controller || controller.signal.aborted) return;
+      setGenerated({ blob, filename: coverDownloadName(book.file.name) });
+      setStatus("Verified EPUB ready to download.");
+      trackEpubCoverEvent("epub_cover_export_generated");
+    } catch (problem) {
+      if (request.current !== controller || controller.signal.aborted) return;
+      setStatus("");
+      setError(localError(problem, "Unable to produce a verified EPUB with this cover."));
+      trackEpubCoverEvent("epub_cover_export_failed");
+    } finally {
+      if (request.current === controller) {
+        request.current = undefined;
+        setBusy(undefined);
+      }
+    }
+  }
+
+  function cancelExport() {
+    request.current?.abort();
+    request.current = undefined;
+    setBusy(undefined);
+    setStatus("Export cancelled. The cover preview is ready to review.");
+    reviewHeading.current?.focus();
+  }
+
+  function download() {
+    if (!generated) return;
+    try {
+      releaseDownload();
+      const url = URL.createObjectURL(generated.blob);
+      downloadUrl.current = { url, timer: setTimeout(releaseDownload, 30_000) };
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = generated.filename;
+      link.click();
+      setStatus("Download requested. Check your browser’s downloads.");
+      trackEpubCoverEvent("epub_cover_download_requested");
+    } catch {
+      releaseDownload();
+      setError("The browser could not start the download. Try again.");
+    }
+  }
+
+  const notice = error && <p ref={errorNotice} tabIndex={-1} role="alert" className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive">{error}</p>;
+  return <div className="space-y-5">
+    <div {...dropHandlers("book")} className={`space-y-3 rounded-lg border border-dashed p-4 ${dragTarget === "book" ? "border-primary bg-primary/10" : "border-border bg-background/60"}`}>
+      <input ref={bookControl} id="cover-epub-file" type="file" accept=".epub,application/epub+zip" hidden disabled={editingLocked}
+        onChange={(event) => { acceptFiles(event.currentTarget.files, "book"); event.currentTarget.value = ""; }} />
+      <div className="flex flex-wrap gap-2">
+        <Button ref={bookPicker} type="button" variant="outline" className="min-h-11" onClick={() => bookControl.current?.click()} disabled={editingLocked} aria-describedby="cover-epub-hint">
+          <FileArchive aria-hidden="true" /> Choose EPUB file
+        </Button>
+        {(book || busy === "book") && <Button type="button" variant="ghost" className="min-h-11" onClick={() => clearBook()} disabled={editingLocked}>{book ? "Clear EPUB" : "Cancel reading"}</Button>}
+      </div>
+      <p id="cover-epub-hint" className="text-sm text-muted-foreground">Choose or drop one EPUB up to 64 MiB.</p>
+      {book && <p dir="auto" className="text-sm [overflow-wrap:anywhere]">{book.file.name}</p>}
+    </div>
+    <p role="status" className={status ? "text-sm text-muted-foreground" : "sr-only"}>{status}</p>
+    {(!book || (!image && !review)) && notice}
+
+    {book && <section className="space-y-5" aria-labelledby="cover-work-heading">
+      <h3 ref={workHeading} tabIndex={-1} id="cover-work-heading" className="font-serif text-xl font-bold focus:outline-none">Cover artwork</h3>
+      <p className="text-sm text-muted-foreground">{book.interiorDescription}</p>
+      {!book.discovery.supported && <ul className="list-disc space-y-1 rounded-lg border border-border bg-background p-3 ps-7 text-sm text-muted-foreground">
+        {book.discovery.reasons.map((reason) => <li key={reason}>{reason}</li>)}
+      </ul>}
+      {book.discovery.supported && <div {...dropHandlers("image")} className={`space-y-3 rounded-lg border border-dashed p-4 ${dragTarget === "image" ? "border-primary bg-primary/10" : "border-border bg-background/60"}`}>
+        <input ref={imageControl} id="cover-image-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden disabled={Boolean(busy)}
+          onChange={(event) => { acceptFiles(event.currentTarget.files, "image"); event.currentTarget.value = ""; }} />
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant={image ? "outline" : "default"} className="min-h-11" disabled={Boolean(busy)} onClick={() => imageControl.current?.click()} aria-describedby="cover-pick-image-hint">
+            <ImagePlus aria-hidden="true" /> {image ? "Choose another image" : "Choose cover image"}
+          </Button>
+          {image && <Button type="button" variant="ghost" className="min-h-11" disabled={Boolean(busy)} onClick={() => { resetPicture(); setError(""); setStatus("Replacement image cleared."); }}>Clear image</Button>}
+        </div>
+        <p id="cover-pick-image-hint" className="text-sm text-muted-foreground">Choose or drop a JPEG or PNG up to 8 MiB. Use artwork you own or have permission to use.</p>
+        {image && <p className="text-sm text-muted-foreground">Selected image {metrics(image.width, image.height, image.format, image.sourceBytes)}</p>}
+      </div>}
+      <div className="grid grid-cols-2 gap-3 sm:gap-5">
+        <CoverPanel title="Current embedded cover" blob={book.original?.blob} empty={book.original?.note || "No recognized embedded cover"}>
+          {book.original && <p className="text-sm text-muted-foreground">{metrics(book.original.width, book.original.height, book.original.format, book.original.bytes)}
+            {book.original.aspect ? ` · ${book.original.aspect.toFixed(2)}:1` : ""}</p>}
+        </CoverPanel>
+        <CoverPanel title="Replacement preview" blob={output?.blob} busy={Boolean(image && !output && !previewError)}
+          empty={image ? previewError || "Preparing preview…" : "Choose an image to preview the new cover."}>
+          {output && <p className="text-sm text-muted-foreground">{metrics(output.width, output.height, output.format, output.blob.size)} · {settings.fit === "fill" ? "Fill" : "Fit"}
+            {settings.format === "image/png" && settings.background === null ? " · Transparent background" : ""}</p>}
+        </CoverPanel>
+      </div>
+
+      {image && <fieldset className="min-w-0 space-y-4" disabled={Boolean(busy)}>
+        <legend className="font-semibold">Adjust the replacement cover</legend>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-1">
+            <label htmlFor="cover-aspect" className="text-sm font-medium">Aspect ratio</label>
+            <select id="cover-aspect" className={selectStyle} value={settings.aspect} onChange={(event) => update("aspect", event.target.value as CoverSettingsOptions["aspect"])}>
+              <option value="2:3">2:3 portrait</option><option value="original">Original image</option>
+              {book.original?.aspect && <option value="existing">Current cover</option>}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="cover-fit" className="text-sm font-medium">Image fit</label>
+            <select id="cover-fit" className={selectStyle} value={settings.fit} onChange={(event) => update("fit", event.target.value as CoverSettingsOptions["fit"])}>
+              <option value="fit">Fit entire image</option><option value="fill">Fill and crop</option>
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="cover-resolution" className="text-sm font-medium">Output resolution</label>
+            <select id="cover-resolution" className={selectStyle} value={settings.resolution} onChange={(event) => update("resolution", event.target.value as CoverSettingsOptions["resolution"])}>
+              <option value="small">Up to 1,200 px on the long edge</option><option value="standard">Up to 1,800 px on the long edge</option><option value="high">Up to 2,400 px on the long edge</option>
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="cover-format" className="text-sm font-medium">Output format</label>
+            <select id="cover-format" className={selectStyle} value={settings.format} onChange={(event) => update("format", event.target.value as CoverSettingsOptions["format"])}>
+              <option value="image/jpeg">JPEG</option><option value="image/png">PNG</option>
+            </select>
+          </div>
+          {settings.fit === "fill" && (["cropX", "cropY"] as const).map((key) => <div key={key} className="space-y-1">
+            <label htmlFor={`cover-${key}`} className="text-sm font-medium">{key === "cropX" ? "Horizontal crop position" : "Vertical crop position"} · {Math.round((settings[key] ?? 0.5) * 100)}%</label>
+            <input id={`cover-${key}`} type="range" className="block min-h-11 w-full accent-primary" min="0" max="100" step="1" value={Math.round((settings[key] ?? 0.5) * 100)}
+              onChange={(event) => update(key, Number(event.target.value) / 100)} />
+          </div>)}
+          <div className="space-y-1">
+            <label htmlFor="cover-background" className="text-sm font-medium">Background color</label>
+            <Input id="cover-background" type="color" className="h-11 w-20 p-1" value={settings.background ?? "#ffffff"}
+              disabled={settings.format === "image/png" && settings.background === null} onChange={(event) => update("background", event.target.value)} />
+            {settings.format === "image/png" && <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-4 accent-primary"
+              checked={settings.background === null} onChange={(event) => update("background", event.target.checked ? null : "#ffffff")} /> Transparent background</label>}
+          </div>
+          <div className="space-y-1">
+            <label className="flex min-h-11 items-center gap-2 text-sm font-medium"><input type="checkbox" className="size-4 accent-primary" checked={settings.allowUpscaling}
+              onChange={(event) => update("allowUpscaling", event.target.checked)} /> Allow enlarging the image</label>
+            {settings.allowUpscaling && <p className="text-sm text-muted-foreground">Enlarging increases pixel dimensions. Fine details may still look soft.</p>}
+          </div>
+        </div>
+        {book.requiresLibraryOnly && <label className="flex items-start gap-2 rounded-lg border border-border bg-background p-3 text-sm">
+          <input className="mt-1 size-4 shrink-0 accent-primary" type="checkbox" checked={libraryOnly} onChange={(event) => { discardExport(); setLibraryOnly(event.target.checked); }} />
+          <span>Change the embedded cover only. The existing interior cover can still appear when reading the book.</span>
+        </label>}
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" className="min-h-11" disabled={!output || Boolean(review) || (book.requiresLibraryOnly && !libraryOnly)} onClick={() => void reviewChange()}>Review cover change</Button>
+          <Button type="button" variant="outline" className="min-h-11" onClick={() => { discardExport(); setSettings({ ...defaultSettings }); setPreview(undefined); setError(""); setPreviewError(""); setStatus("Image adjustments reset."); }}>Reset adjustments</Button>
+        </div>
+      </fieldset>}
+      {image && !review && notice}
+      {previewError && <p role="alert" className="text-sm text-destructive">{previewError}</p>}
+      {review && <section aria-labelledby="cover-review-heading" className="space-y-3 rounded-lg border border-border bg-background/70 p-4">
+        <h3 ref={reviewHeading} tabIndex={-1} id="cover-review-heading" className="font-serif text-xl font-bold focus:outline-none">Review cover change</h3>
+        <dl className="space-y-2 text-sm">
+          {review.summary.map(({ label, detail }) => <div key={label}><dt className="font-semibold">{label}</dt><dd className="text-muted-foreground">{detail}</dd></div>)}
+        </dl>
+        {notice}
+        <div className="flex flex-wrap gap-2">
+          {generated ? <Button type="button" className="min-h-11" onClick={download}><Download aria-hidden="true" /> Download updated EPUB</Button>
+            : <Button type="button" className="min-h-11" onClick={() => void generate()} disabled={Boolean(busy)}>{busy === "export" ? "Generating EPUB…" : "Generate updated EPUB"}</Button>}
+          {busy === "export" && <Button type="button" variant="outline" className="min-h-11" onClick={cancelExport}>Cancel export</Button>}
+        </div>
+      </section>}
+    </section>}
+  </div>;
+}

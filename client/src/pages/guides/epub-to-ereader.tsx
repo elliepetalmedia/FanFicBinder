@@ -30,7 +30,7 @@ export default function EpubToEreaderGuide() {
           Amazon converts the EPUB into a Kindle-readable format during delivery. If the file does not appear, check that the book title and file size are reasonable and try again.
         </p>
         <p>
-          For a Kindle-specific checklist, read <Link href="/guides/send-epub-to-kindle" className="text-primary hover:text-primary/80">how to send an EPUB to Kindle</Link>.
+          For a Kindle-specific checklist, read <Link href="/guides/send-epub-to-kindle/" className="text-primary hover:text-primary/80">how to send an EPUB to Kindle</Link>.
         </p>
       </PublicSection>
 
@@ -51,7 +51,7 @@ export default function EpubToEreaderGuide() {
 
       <PublicSection title="When to use Reader Mode instead">
         <p>
-          If your main goal is listening, <Link href="/guides/reader-mode-html" className="text-primary hover:text-primary/80">Reader Mode HTML</Link> may be easier than managing an EPUB library. It gives browser read-aloud tools a single clean document.
+          If your main goal is listening, <Link href="/guides/reader-mode-html/" className="text-primary hover:text-primary/80">Reader Mode HTML</Link> may be easier than managing an EPUB library. It gives browser read-aloud tools a single clean document.
         </p>
       </PublicSection>
 

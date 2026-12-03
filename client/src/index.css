@@ -95,3 +95,19 @@
     @apply font-sans antialiased bg-background text-foreground;
   }
 }
+
+/* Override the widget's inline stylesheet without clipping its cup or label. */
+.kofi-support a.kofi-button {
+  box-sizing: border-box;
+  height: 30px !important;
+  line-height: 26px !important;
+}
+
+.kofi-support span.kofitext {
+  line-height: 26px !important;
+}
+
+.kofi-support .btn-container {
+  height: 30px;
+  vertical-align: top;
+}

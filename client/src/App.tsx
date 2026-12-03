@@ -9,6 +9,13 @@ const Contact = lazy(() => import("@/pages/contact"));
 const Privacy = lazy(() => import("@/pages/privacy"));
 const FAQ = lazy(() => import("@/pages/faq"));
 const GuidesHub = lazy(() => import("@/pages/guides"));
+const Tools = lazy(() => import("@/pages/tools"));
+const ReadingCalculator = lazy(() => import("@/pages/reading-calculator"));
+const FanfictionWrapped = lazy(() => import("@/pages/fanfiction-wrapped"));
+const RecommendationCard = lazy(() => import("@/pages/fanfiction-recommendation-card"));
+const EpubInspector = lazy(() => import("@/pages/epub-inspector"));
+const EpubMetadataEditor = lazy(() => import("@/pages/epub-metadata-editor"));
+const EpubCoverChanger = lazy(() => import("@/pages/epub-cover-changer"));
 const WebFictionToEpubGuide = lazy(() => import("@/pages/guides/web-fiction-to-epub"));
 const FanfictionToEpubGuide = lazy(() => import("@/pages/guides/fanfiction-to-epub"));
 const WebSerialToEpubGuide = lazy(() => import("@/pages/guides/web-serial-to-epub"));
@@ -40,6 +47,13 @@ function Router() {
       <Route path="/privacy" component={Privacy} />
       <Route path="/faq" component={FAQ} />
       <Route path="/guides" component={GuidesHub} />
+      <Route path="/tools" component={Tools} />
+      <Route path="/tools/reading-calculator" component={ReadingCalculator} />
+      <Route path="/tools/fanfiction-wrapped" component={FanfictionWrapped} />
+      <Route path="/tools/fanfiction-recommendation-card" component={RecommendationCard} />
+      <Route path="/tools/epub-inspector" component={EpubInspector} />
+      <Route path="/tools/epub-metadata-editor" component={EpubMetadataEditor} />
+      <Route path="/tools/epub-cover-changer" component={EpubCoverChanger} />
       <Route path="/guides/web-fiction-to-epub" component={WebFictionToEpubGuide} />
       <Route path="/guides/fanfiction-to-epub" component={FanfictionToEpubGuide} />
       <Route path="/guides/web-serial-to-epub" component={WebSerialToEpubGuide} />
