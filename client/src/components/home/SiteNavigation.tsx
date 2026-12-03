@@ -1,4 +1,5 @@
 import { getCanonicalPath } from "@/lib/publicUrls";
+import { cn } from "@/lib/utils";
 import { Link, useLocation } from "wouter";
 
 const links = [
@@ -14,7 +15,17 @@ export function SiteNavigation() {
   return (
     <nav aria-label="Main navigation" className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm md:justify-self-end">
       {links.map(({ href, label }) => (
-        <Link key={href} href={getCanonicalPath(href)} aria-current={currentPath === href ? "page" : undefined} className="text-muted-foreground hover:text-primary aria-[current=page]:text-primary transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary">
+        <Link
+          key={href}
+          href={getCanonicalPath(href)}
+          aria-current={currentPath === href ? "page" : undefined}
+          className={cn(
+            "hover:text-primary aria-[current=page]:text-primary transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary",
+            href === "/tools"
+              ? "tools-nav-link rounded-lg border border-primary/45 bg-primary/5 px-2.5 py-1 font-semibold text-foreground"
+              : "text-muted-foreground",
+          )}
+        >
           {label}
         </Link>
       ))}

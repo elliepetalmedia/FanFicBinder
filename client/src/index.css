@@ -96,6 +96,18 @@
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .tools-nav-link {
+    animation: tools-nav-glow 1.6s ease-out;
+  }
+}
+
+@keyframes tools-nav-glow {
+  45% {
+    box-shadow: 0 0 0 3px hsl(var(--primary) / 0.18);
+  }
+}
+
 /* Override the widget's inline stylesheet without clipping its cup or label. */
 .kofi-support a.kofi-button {
   box-sizing: border-box;
