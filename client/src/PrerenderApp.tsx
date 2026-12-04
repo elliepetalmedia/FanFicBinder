@@ -9,6 +9,7 @@ import FAQ from "@/pages/faq";
 import GuidesHub from "@/pages/guides";
 import Tools from "@/pages/tools";
 import ReadingCalculator from "@/pages/reading-calculator";
+import { BookbindingCalculators, WordCountToPages, BookbindingSignatureCalculator, BookSpineCalculator, BookCoverSizeCalculator } from "@/pages/bookbinding-calculators";
 import FanfictionWrapped from "@/pages/fanfiction-wrapped";
 import RecommendationCard from "@/pages/fanfiction-recommendation-card";
 import EpubInspector from "@/pages/epub-inspector";
@@ -44,6 +45,11 @@ export function PrerenderApp({ path }: { path: string }) {
             <Route path="/guides" component={GuidesHub} />
             <Route path="/tools" component={Tools} />
             <Route path="/tools/reading-calculator" component={ReadingCalculator} />
+            <Route path="/tools/bookbinding-calculators" component={BookbindingCalculators} />
+            <Route path="/tools/word-count-to-pages" component={WordCountToPages} />
+            <Route path="/tools/bookbinding-signature-calculator" component={BookbindingSignatureCalculator} />
+            <Route path="/tools/book-spine-calculator" component={BookSpineCalculator} />
+            <Route path="/tools/book-cover-size-calculator" component={BookCoverSizeCalculator} />
             <Route path="/tools/fanfiction-wrapped" component={FanfictionWrapped} />
             <Route path="/tools/fanfiction-recommendation-card" component={RecommendationCard} />
             <Route path="/tools/epub-inspector" component={EpubInspector} />

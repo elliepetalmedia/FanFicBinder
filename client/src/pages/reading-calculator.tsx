@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { PublicPageShell, PublicSection } from "@/components/public/PublicPageShell";
 import { ReadingCalculatorGuide } from "@/components/reading/ReadingCalculatorGuide";
 import { useSEO } from "@/hooks/useSEO";
+import { getCanonicalPath } from "@/lib/publicUrls";
 import { seoRoutes } from "@/lib/seo";
 import {
   DEFAULT_READING_WPM, DEFAULT_DAILY_MINUTES, DEFAULT_NARRATION_WPM, MAX_WORD_COUNT,
@@ -182,7 +183,7 @@ export default function ReadingCalculator() {
                   <Stat label="Average time per chapter" value={formatDuration(estimate.minutesPerChapter)} />
                 </>}
               </dl>
-              <p className="text-sm text-muted-foreground">Page range assumes 250–300 words per printed page; one reference novel is 80,000 words. These are illustrative comparisons.</p>
+              <p className="text-sm text-muted-foreground">The rough reading comparison assumes 250–300 words per page and 80,000 words per reference novel.</p>
             </> : <p className="text-muted-foreground min-h-32">Enter a valid word count and reading settings to see your estimates. In multiple-story mode, complete or remove every entry.</p>}
           </div>
         </div>
@@ -270,6 +271,9 @@ export default function ReadingCalculator() {
         <p className="text-sm text-muted-foreground">Calculator inputs are not saved or sent to analytics. See our <Link href="/privacy/" className="text-primary underline underline-offset-4">privacy policy</Link>.</p>
       </PublicSection>
       <ReadingCalculatorGuide />
+      <PublicSection title="Plan a printed copy">
+        <p>Use the <Link href={getCanonicalPath(seoRoutes.wordCountToPages.path)} className="text-primary underline underline-offset-4">Word Count to Pages Calculator</Link> for publication pages, front matter, and physical leaves. The <Link href={getCanonicalPath(seoRoutes.bookbindingCalculators.path)} className="text-primary underline underline-offset-4">bookbinding calculators</Link> also cover signatures, paper, spine width, and cover dimensions.</p>
+      </PublicSection>
       <PublicSection title="Make a reading recap">
         <p>Turn your reading statistics into a personalized card with <Link href="/tools/fanfiction-wrapped/" className="text-primary underline underline-offset-4">Fanfiction Wrapped &amp; Reading Recap</Link>. Choose what to include; no statistics transfer automatically.</p>
       </PublicSection>

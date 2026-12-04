@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PublicPageShell, PublicSection } from "@/components/public/PublicPageShell";
 import { useSEO } from "@/hooks/useSEO";
+import { getCanonicalPath } from "@/lib/publicUrls";
 import { seoRoutes } from "@/lib/seo";
 import { tools } from "@/lib/tools";
 import {
@@ -299,7 +300,7 @@ export default function EpubInspector() {
       <p>Different apps count contractions, numbers, hyphenated terms, and languages without spaces differently. This inspector uses language-aware word segmentation when available and falls back to Unicode letter and number groups. It excludes markup and recognized navigation, non-linear, and cover documents. Notes, front matter, and chapter headings can be part of the reading text.</p>
     </PublicSection>
     <PublicSection title="How long will this ebook take to read?">
-      <p>The reading estimate starts at 250 words per minute and 30 reading minutes each day. Adjust both settings for your own pace. Printed pages are estimated at 250–300 words per page, and one reference novel equals 80,000 words. EPUB display pagination can change with font size, device, and layout.</p>
+      <p>The reading estimate starts at 250 words per minute and 30 reading minutes each day. The 250–300 words-per-page range gives a rough reading comparison. Ebook display pagination varies with font size, device, and layout. Use the <Link href={getCanonicalPath(seoRoutes.wordCountToPages.path)} className="text-primary underline">Word Count to Pages Calculator</Link> to plan a printed copy.</p>
       <p>Use the <Link href="/tools/reading-calculator/" className="text-primary underline" onClick={() => track("epub_inspector_to_calculator")}>Fanfiction Reading Calculator</Link> for more reading and listening plans.</p>
     </PublicSection>
     <PublicSection title="Supported files and privacy">

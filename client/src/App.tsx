@@ -11,6 +11,11 @@ const FAQ = lazy(() => import("@/pages/faq"));
 const GuidesHub = lazy(() => import("@/pages/guides"));
 const Tools = lazy(() => import("@/pages/tools"));
 const ReadingCalculator = lazy(() => import("@/pages/reading-calculator"));
+const BookbindingCalculators = lazy(() => import("@/pages/bookbinding-calculators").then(({ BookbindingCalculators }) => ({ default: BookbindingCalculators })));
+const WordCountToPages = lazy(() => import("@/pages/bookbinding-calculators").then(({ WordCountToPages }) => ({ default: WordCountToPages })));
+const BookbindingSignatureCalculator = lazy(() => import("@/pages/bookbinding-calculators").then(({ BookbindingSignatureCalculator }) => ({ default: BookbindingSignatureCalculator })));
+const BookSpineCalculator = lazy(() => import("@/pages/bookbinding-calculators").then(({ BookSpineCalculator }) => ({ default: BookSpineCalculator })));
+const BookCoverSizeCalculator = lazy(() => import("@/pages/bookbinding-calculators").then(({ BookCoverSizeCalculator }) => ({ default: BookCoverSizeCalculator })));
 const FanfictionWrapped = lazy(() => import("@/pages/fanfiction-wrapped"));
 const RecommendationCard = lazy(() => import("@/pages/fanfiction-recommendation-card"));
 const EpubInspector = lazy(() => import("@/pages/epub-inspector"));
@@ -50,6 +55,11 @@ function Router() {
       <Route path="/guides" component={GuidesHub} />
       <Route path="/tools" component={Tools} />
       <Route path="/tools/reading-calculator" component={ReadingCalculator} />
+      <Route path="/tools/bookbinding-calculators" component={BookbindingCalculators} />
+      <Route path="/tools/word-count-to-pages" component={WordCountToPages} />
+      <Route path="/tools/bookbinding-signature-calculator" component={BookbindingSignatureCalculator} />
+      <Route path="/tools/book-spine-calculator" component={BookSpineCalculator} />
+      <Route path="/tools/book-cover-size-calculator" component={BookCoverSizeCalculator} />
       <Route path="/tools/fanfiction-wrapped" component={FanfictionWrapped} />
       <Route path="/tools/fanfiction-recommendation-card" component={RecommendationCard} />
       <Route path="/tools/epub-inspector" component={EpubInspector} />

@@ -29,6 +29,13 @@ async function preloadCurrentRoute(pathname: string) {
     case "/tools/reading-calculator":
       await import("@/pages/reading-calculator");
       break;
+    case "/tools/bookbinding-calculators":
+    case "/tools/word-count-to-pages":
+    case "/tools/bookbinding-signature-calculator":
+    case "/tools/book-spine-calculator":
+    case "/tools/book-cover-size-calculator":
+      await import("@/pages/bookbinding-calculators");
+      break;
     case "/tools":
       await import("@/pages/tools");
       break;

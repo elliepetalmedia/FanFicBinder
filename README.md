@@ -239,6 +239,39 @@ Editor data stays local and analytics use fixed events and the canonical route.
 Run studio-specific checks with `node --import tsx --test tests/coverStudio.test.ts`.
 `npm run verify` also checks the prerendered gallery and discovery files.
 
+## Bookbinding Calculators
+
+`/tools/bookbinding-calculators/` introduces four standalone, browser-local
+tools for print planning. Word Count to Pages estimates pagination from a
+single density or a range and also accepts actual typeset counts. The signature
+planner supports fixed and balanced whole-sheet signatures and shows a
+reading-order schedule, padding, parent-sheet demand, and a paper-only budget.
+The spine calculator uses measured caliper or stack thickness. The cover size
+calculator dimensions a single flat back–spine–front softcover wrap and its
+outer bleed.
+
+One folded parent sheet contributes four finished page positions. For paper
+planning, percentage waste rounds up against required parent sheets for all
+copies. Extras are a separate allowance for the whole job. Each cover face
+uses the selected finished trim. The optional safe inset is chosen by the
+user and applies to the front and back faces.
+
+Lengths use millimeters internally. Display supports millimeters, centimeters,
+and inches with 25.4 mm per inch. The signature planner accepts up to 40,000
+source pages and 10,000 signatures per copy. Leaf caliper accepts 0.001–10 mm
+and the spine estimate is limited to 500 mm. Cover trim accepts 30–1,000 mm
+per side, with up to 100 mm of outer bleed per edge. An inset must leave
+positive space inside each cover face.
+
+Explicit links forward one numeric planning value to the next calculator in
+the same tab. The sequence uses the selected estimate or actual page count,
+the padded signature page count, then the estimated spine width. Every calculator
+has a copyable summary and works from manual input. The tools retain drafts
+in memory and analytics carry the fixed calculator identifier and route.
+
+Run `npm run verify` for the mathematical reference cases, handoff and
+analytics regressions, and prerendered route checks.
+
 ## Tech Stack
 
 - Frontend: React, TypeScript, Tailwind CSS

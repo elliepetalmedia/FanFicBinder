@@ -968,6 +968,11 @@ function testCanonicalPublicUrls() {
     ["/guides/ao3-to-epub///?url=private#chapter", "https://fanficbinder.com/guides/ao3-to-epub/"],
     ["/tools", "https://fanficbinder.com/tools/"],
     ["/tools/reading-calculator", "https://fanficbinder.com/tools/reading-calculator/"],
+    ["/tools/bookbinding-calculators", "https://fanficbinder.com/tools/bookbinding-calculators/"],
+    ["/tools/word-count-to-pages", "https://fanficbinder.com/tools/word-count-to-pages/"],
+    ["/tools/bookbinding-signature-calculator", "https://fanficbinder.com/tools/bookbinding-signature-calculator/"],
+    ["/tools/book-spine-calculator", "https://fanficbinder.com/tools/book-spine-calculator/"],
+    ["/tools/book-cover-size-calculator", "https://fanficbinder.com/tools/book-cover-size-calculator/"],
     ["/tools/fanfiction-wrapped", "https://fanficbinder.com/tools/fanfiction-wrapped/"],
     ["/tools/fanfiction-recommendation-card", "https://fanficbinder.com/tools/fanfiction-recommendation-card/"],
     ["/tools/epub-inspector", "https://fanficbinder.com/tools/epub-inspector/"],
@@ -1090,10 +1095,11 @@ function testToolsFoundation() {
     assert.ok(tool.name.trim() && tool.description.trim() && tool.category.trim());
     assert.ok(["book-open", "calculator", "sparkles"].includes(tool.icon));
   }
-  assert.deepEqual(ids, ["converter", "reading-calculator", "fanfiction-wrapped", "fanfiction-recommendation-card", "epub-inspector", "epub-metadata-editor", "epub-cover-changer", "cover-studio"], "Advertise only published tools");
+  assert.deepEqual(ids, ["converter", "reading-calculator", "bookbinding-calculators", "word-count-to-pages", "bookbinding-signature-calculator", "book-spine-calculator", "book-cover-size-calculator", "fanfiction-wrapped", "fanfiction-recommendation-card", "epub-inspector", "epub-metadata-editor", "epub-cover-changer", "cover-studio"], "Advertise only published tools");
   assert.equal(tools[0].href, "/");
   assert.match(tools[0].name, /EPUB and Reader Mode/);
-  assert.deepEqual(featuredAdditionalTools.map((tool) => tool.id), ["reading-calculator", "fanfiction-wrapped", "fanfiction-recommendation-card", "epub-inspector", "epub-metadata-editor", "epub-cover-changer", "cover-studio"]);
+  assert.deepEqual(featuredAdditionalTools.map((tool) => tool.id), ["reading-calculator", "bookbinding-calculators", "fanfiction-wrapped", "fanfiction-recommendation-card", "epub-inspector", "epub-metadata-editor", "epub-cover-changer", "cover-studio"]);
+  assert.deepEqual(tools.filter((tool) => tool.category === "Bookbinding Calculators" && tool.featured).map((tool) => tool.id), ["bookbinding-calculators"], "Only the bookbinding hub is featured on the homepage");
 
   for (const file of ["client/src/App.tsx", "client/src/PrerenderApp.tsx"]) {
     const source = fs.readFileSync(path.join(repoRoot, file), "utf8");
@@ -1117,6 +1123,7 @@ function testToolsFoundation() {
     assert.ok(html.includes(`href="${tool.href}"`));
   }
   assert.match(html, /Reading Tools/);
+  assert.match(html, /Bookbinding Calculators/);
   assert.doesNotMatch(html, /coming soon|disabled|Cover and Design Tools|Bookbinding Tools|Library and Organization Tools/i);
   assert.match(html, /Choose the right reading format/);
   assert.match(html, /href="\/guides\/"/);
@@ -1135,10 +1142,56 @@ function testToolsFoundation() {
   assert.ok(home.indexOf("The FanFicBinder toolkit") > home.indexOf("Build your offline reading file"));
   assert.doesNotMatch(home, /Featured tools/);
   assert.ok(home.includes(`>${tools[1].name}</h3>`));
+  assert.ok(home.includes(`>${tools.find((tool) => tool.id === "bookbinding-calculators")!.name}</h3>`));
+  for (const tool of tools.filter((item) => item.category === "Bookbinding Calculators" && item.id !== "bookbinding-calculators")) {
+    assert.ok(!home.includes(`>${tool.name}</h3>`), `${tool.id} should remain in the Tools directory, not the homepage`);
+  }
   assert.ok(!home.includes(`>${tools[0].name}</h3>`), "Do not recommend the converter as an additional tool");
   for (const file of ["llms.txt", "llms-full.txt", "sitemap.xml"]) {
     assert.ok(fs.readFileSync(path.join(repoRoot, "dist/public", file), "utf8").includes("https://fanficbinder.com/tools/"));
   }
+}
+
+function testBookbindingCalculatorRoutes() {
+  const routes = [
+    seoRoutes.bookbindingCalculators,
+    seoRoutes.wordCountToPages,
+    seoRoutes.bookbindingSignatureCalculator,
+    seoRoutes.bookSpineCalculator,
+    seoRoutes.bookCoverSizeCalculator,
+  ];
+  assert.equal(new Set(routes.map((route) => route.description)).size, routes.length, "Each bookbinding page needs a unique description");
+  const hubHtml = readRouteHtml(seoRoutes.bookbindingCalculators.path);
+  for (const route of routes) {
+    const html = readRouteHtml(route.path);
+    assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1, route.path);
+    assert.ok(html.includes(`rel="canonical" href="${getCanonicalUrl(route)}"`), route.path);
+    for (const attribute of ['name="description"', 'property="og:description"', 'name="twitter:description"']) {
+      assert.ok(html.includes(`${attribute} content="${route.description}"`), `${attribute} on ${route.path}`);
+    }
+    assert.match(html, /aria-label="Breadcrumb"/);
+  }
+  const hubData = getSeoJsonLd(seoRoutes.bookbindingCalculators);
+  assert.ok(hubData.some((item) => item["@type"] === "CollectionPage"));
+  const list = hubData.find((item) => item["@type"] === "ItemList");
+  assert.deepEqual(list?.itemListElement, routes.slice(1).map((route, index) => ({
+    "@type": "ListItem", position: index + 1, name: route.navLabel, url: getCanonicalUrl(route),
+  })));
+  for (const route of routes.slice(1)) assert.ok(hubHtml.includes(`href="${route.path}/"`), `Hub must link to ${route.path}`);
+
+  const app = fs.readFileSync(path.join(repoRoot, "client/src/App.tsx"), "utf8");
+  const prerenderApp = fs.readFileSync(path.join(repoRoot, "client/src/PrerenderApp.tsx"), "utf8");
+  const main = fs.readFileSync(path.join(repoRoot, "client/src/main.tsx"), "utf8");
+  const routeExports = ["BookbindingCalculators", "WordCountToPages", "BookbindingSignatureCalculator", "BookSpineCalculator", "BookCoverSizeCalculator"];
+  for (const [index, route] of routes.entries()) {
+    const pathWithoutSlash = route.path;
+    assert.match(app, new RegExp(`<Route path="${pathWithoutSlash}" component=\\{${routeExports[index]}\\} \\/>`));
+    assert.match(prerenderApp, new RegExp(`<Route path="${pathWithoutSlash}" component=\\{${routeExports[index]}\\} \\/>`));
+    assert.match(main, new RegExp(`case "${pathWithoutSlash}":`));
+  }
+  assert.match(main, /await import\("@\/pages\/bookbinding-calculators"\)/);
+  assert.match(readRouteHtml(seoRoutes.readingCalculator.path), /href="\/tools\/word-count-to-pages\/"/);
+  assert.match(readRouteHtml(seoRoutes.epubInspector.path), /href="\/tools\/word-count-to-pages\/"/);
 }
 
 function testReadingCalculatorPage() {
@@ -1156,6 +1209,8 @@ function testReadingCalculatorPage() {
   assert.match(html, /Share your reading stats/);
   assert.match(html, /not affiliated with Archive of Our Own/);
   assert.match(html, /not universal publishing standards/);
+  assert.match(html, /href="\/tools\/word-count-to-pages\/"/);
+  assert.match(html, /href="\/tools\/bookbinding-calculators\/"/);
   assert.match(html, /href="\/tools\/"/);
   assert.match(html, /href="\/"/);
   assert.ok(html.includes(`rel="canonical" href="${getCanonicalUrl(route)}"`));
@@ -1397,6 +1452,7 @@ testCanonicalPublicUrls();
 testPublicDiscoveryCoverage();
 testCrawlerArtifacts();
 testToolsFoundation();
+testBookbindingCalculatorRoutes();
 testReadingCalculatorPage();
 testRecapPrerender();
 testRecommendationPrerender();
