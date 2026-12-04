@@ -258,13 +258,16 @@ copies. Extras are a separate allowance for the whole job. Each cover face
 uses the selected finished trim. The optional safe inset is chosen by the
 user and applies to the front and back faces.
 
-The paper planner keeps fractional unit prices through the calculation and
-rounds final totals to the recognized currency's minor units. Blank entries,
-custom labels, and unsupported codes use two decimal places. A currency change
-controls display and rounding. Enter each price in the same currency.
+The paper planner keeps exact decimal unit prices through the calculation and
+rounds each final total once using its local table of supported ISO 4217
+accounting minor units. Blank entries, custom labels, and unsupported codes use
+two decimal places. A currency change controls display and rounding. Enter each
+price in the same currency. Each rounded total is limited to one trillion major
+units at the selected currency precision.
 Consumed cost uses a sheet price when supplied, or a unit rate derived from
 pack price and size. The cost of buying whole packs requires a pack price.
-Invalid budget inputs leave the signature schedule and its page handoff usable.
+Valid paper quantities and costs remain available when another budget input
+is invalid. The signature schedule and its page handoff remain usable.
 
 Lengths use millimeters internally. Display supports millimeters, centimeters,
 and inches with 25.4 mm per inch. The signature planner accepts up to 40,000

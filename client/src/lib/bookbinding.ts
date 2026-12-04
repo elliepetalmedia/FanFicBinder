@@ -12,7 +12,8 @@ export const MAX_SPINE_WIDTH_MM = 500;
 export const MAX_BLEED_MM = 100;
 export const MAX_SAFE_INSET_MM = 100;
 export const MAX_MONEY_INPUT = 1_000_000;
-export const MAX_MONEY_TOTAL = 1_000_000_000;
+export const MAX_MONEY_TOTAL = 1_000_000_000_000;
+const MAX_PRICE_FRACTION_DIGITS = 29;
 export const MIN_PAPER_CALIPER_MM = 0.001;
 export const MAX_PAPER_CALIPER_MM = 10;
 
@@ -177,8 +178,8 @@ export interface SignatureBudgetInput {
   extraSheets?: number;
   wastePercent?: number;
   packSize?: number;
-  packPrice?: number;
-  sheetPrice?: number;
+  packPrice?: number | string;
+  sheetPrice?: number | string;
   currency?: string;
 }
 
@@ -238,39 +239,39 @@ export interface SignatureBudgetResult {
   packsRequired: number | null;
   packPrice: number | null;
   sheetPrice: number | null;
+  packPriceText: string | null;
+  sheetPriceText: string | null;
   paperConsumedCost: number | null;
   packsPurchasedCost: number | null;
+  paperConsumedMinorUnits: bigint | null;
+  packsPurchasedMinorUnits: bigint | null;
   packPriceMissing: boolean;
   paperConsumedCostUnavailableReason: string | null;
+  packsPurchasedCostUnavailableReason: string | null;
 }
 
 export type SignaturePlan = SignatureSchedule & SignatureBudgetResult;
 
-const FALLBACK_CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
+// Supported subset, version 2026-12-03. ISO 4217 List One (SIX, the maintenance agency):
+// https://www.six-group.com/dam/download/financial-information/data-center/iso-currrency/lists/list-one.xml
+// Codes with no applicable minor unit use the same two-place fallback as other unsupported labels.
+const CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
   USD: 2, CAD: 2, EUR: 2, GBP: 2, AUD: 2, NZD: 2, CHF: 2, CNY: 2, HKD: 2, SGD: 2,
-  MXN: 2, BRL: 2, INR: 2, KRW: 0, JPY: 0, KWD: 3, BHD: 3, JOD: 3, OMR: 3, TND: 3,
+  MXN: 2, BRL: 2, INR: 2, AED: 2, ARS: 2, COP: 2, CZK: 2, DKK: 2, EGP: 2, IDR: 2, ILS: 2,
+  MYR: 2, NOK: 2, PHP: 2, PLN: 2, RON: 2, SAR: 2, SEK: 2, THB: 2, TRY: 2, TWD: 2, ZAR: 2,
+  BIF: 0, CLP: 0, DJF: 0, GNF: 0, ISK: 0, JPY: 0, KMF: 0, KRW: 0, PYG: 0, RWF: 0,
+  UGX: 0, VND: 0, VUV: 0, XAF: 0, XOF: 0, XPF: 0,
+  BHD: 3, IQD: 3, JOD: 3, KWD: 3, LYD: 3, OMR: 3, TND: 3, CLF: 4, UYW: 4,
 };
 
-type IntlWithCurrencyValues = typeof Intl & { supportedValuesOf?: (key: "currency") => string[] };
-
-function recognizedCurrencyMinorUnits(code: string): number | null {
-  const supportedValuesOf = (Intl as IntlWithCurrencyValues).supportedValuesOf;
-  if (typeof supportedValuesOf === "function") {
-    if (!supportedValuesOf("currency").includes(code)) return null;
-    return new Intl.NumberFormat("en-US", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits ?? 2;
-  }
-  return Object.prototype.hasOwnProperty.call(FALLBACK_CURRENCY_MINOR_UNITS, code)
-    ? FALLBACK_CURRENCY_MINOR_UNITS[code] ?? null
-    : null;
-}
-
-/** Blank and custom labels use two fractional digits; only runtime-recognized ISO codes alter rounding precision. */
+/** Blank, custom and unsupported codes use two fractional digits. */
 export function resolveBookbindingCurrency(input?: string): CurrencyResolution {
   const label = input?.trim() ?? "";
   if (!label) return { label: "", code: null, minorUnits: 2, kind: "blank" };
   const code = /^[A-Za-z]{3}$/.test(label) ? label.toUpperCase() : null;
-  const minorUnits = code === null ? null : recognizedCurrencyMinorUnits(code);
-  if (code !== null && minorUnits !== null) return { label: code, code, minorUnits, kind: "recognized-code" };
+  if (code !== null && Object.prototype.hasOwnProperty.call(CURRENCY_MINOR_UNITS, code)) {
+    return { label: code, code, minorUnits: CURRENCY_MINOR_UNITS[code], kind: "recognized-code" };
+  }
   return { label, code: null, minorUnits: 2, kind: "custom-label" };
 }
 
@@ -304,24 +305,28 @@ function balancedSheetCounts(totalSheets: number, preferred: number, minimum: nu
   return sheetCounts;
 }
 
-function roundMoneyProduct(unitPrice: number, quantity: number, divisor: number, minorUnits: number): number {
-  if (!Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isSafeInteger(quantity) || quantity < 0 || !Number.isSafeInteger(divisor) || divisor < 1 || !Number.isSafeInteger(minorUnits) || minorUnits < 0 || minorUnits > 4) {
-    throw new RangeError(`Calculated paper cost must be no more than ${formatNumber(MAX_MONEY_TOTAL, 2)}.`);
-  }
-  const { numerator, denominator } = decimalRatio(unitPrice);
+type DecimalRatio = { numerator: bigint; denominator: bigint };
+
+export function formatPaperCost(amount: bigint, minorUnits: number): string {
+  const scale = powerOfTen(minorUnits);
+  const whole = new Intl.NumberFormat("en-US").format(amount / scale);
+  return minorUnits ? `${whole}.${(amount % scale).toString().padStart(minorUnits, "0")}` : whole;
+}
+
+function roundMoneyProduct({ numerator, denominator }: DecimalRatio, quantity: number, divisor: number, minorUnits: number): bigint {
   const resultDenominator = denominator * BigInt(divisor);
   const scale = powerOfTen(minorUnits);
   const scaledNumerator = numerator * BigInt(quantity) * scale;
   const roundedMinorUnits = (scaledNumerator + resultDenominator / BigInt(2)) / resultDenominator;
-  // Reserve enough precision for the final division and display, including four-place currencies.
-  const limit = Math.min(MAX_MONEY_TOTAL * Number(scale), 2 ** 52);
-  if (roundedMinorUnits > BigInt(limit)) {
-    throw new RangeError(`Calculated paper cost must be no more than ${formatNumber(limit / Number(scale), minorUnits)}.`);
+  // Keep the precision-specific limit in minor units, even when it exceeds MAX_SAFE_INTEGER.
+  const limit = BigInt(MAX_MONEY_TOTAL) * scale;
+  if (roundedMinorUnits > limit) {
+    throw new RangeError(`Calculated paper cost must be no more than ${formatPaperCost(limit, minorUnits)}.`);
   }
-  return Number(roundedMinorUnits) / Number(scale);
+  return roundedMinorUnits;
 }
 
-function decimalRatio(value: number): { numerator: bigint; denominator: bigint } {
+function decimalRatio(value: number): DecimalRatio {
   const [mantissa, exponentText] = value.toString().toLowerCase().split("e");
   const exponent = exponentText ? Number(exponentText) : 0;
   const [whole, fraction = ""] = mantissa.split(".");
@@ -448,9 +453,53 @@ function readBudgetField(
   }
 }
 
-function addCostError(errors: Partial<Record<SignatureBudgetField, string>>, field: "packPrice" | "sheetPrice", error: unknown): void {
-  if (!(error instanceof RangeError)) throw error;
-  errors[field] = error.message;
+function readPrice(
+  field: "packPrice" | "sheetPrice",
+  label: string,
+  input: number | string | undefined,
+  errors: Partial<Record<SignatureBudgetField, string>>,
+): (DecimalRatio & { text: string }) | null {
+  if (input === undefined) return null;
+  const text = String(input).trim();
+  if (!text) return null;
+  let ratio: DecimalRatio;
+  if (typeof input === "number" && Number.isFinite(input)) {
+    ratio = decimalRatio(input);
+  } else {
+    const match = /^([+-]?)(\d*)(?:\.(\d+))?$/.exec(text);
+    if (!match || (!match[2] && !match[3])) {
+      errors[field] = `Enter a valid ${label.toLowerCase()}.`;
+      return null;
+    }
+    const [, sign, whole, fraction = ""] = match;
+    if (fraction.length > MAX_PRICE_FRACTION_DIGITS) {
+      errors[field] = `${label} supports up to ${MAX_PRICE_FRACTION_DIGITS} decimal places.`;
+      return null;
+    }
+    const significantWhole = whole.replace(/^0+/, "");
+    if (significantWhole.length > String(MAX_MONEY_INPUT).length) {
+      errors[field] = `${label} must be no more than ${formatNumber(MAX_MONEY_INPUT)}.`;
+      return null;
+    }
+    ratio = { numerator: BigInt(`${sign}${significantWhole || "0"}${fraction}`), denominator: powerOfTen(fraction.length) };
+  }
+  if (ratio.numerator < BigInt(0)) {
+    errors[field] = `${label} must be at least 0.`;
+    return null;
+  }
+  if (ratio.numerator > BigInt(MAX_MONEY_INPUT) * ratio.denominator) {
+    errors[field] = `${label} must be no more than ${formatNumber(MAX_MONEY_INPUT)}.`;
+    return null;
+  }
+  return { ...ratio, text };
+}
+
+function compatibleCost(amount: bigint | null, minorUnits: number): number | null {
+  if (amount === null) return null;
+  const scale = powerOfTen(minorUnits);
+  const value = Number(amount / scale) + Number(amount % scale) / Number(scale);
+  const ratio = decimalRatio(value);
+  return ratio.numerator * scale === amount * ratio.denominator ? value : null;
 }
 
 export function calculateSignatureBudget(schedule: SignatureSchedule, input: SignatureBudgetInput = {}): SignatureBudgetResult {
@@ -459,9 +508,11 @@ export function calculateSignatureBudget(schedule: SignatureSchedule, input: Sig
   const extraSheets = readBudgetField("extraSheets", "Extra sheets", input.extraSheets ?? 0, 0, MAX_EXTRA_SHEETS, true, budgetErrors);
   const wastePercent = readBudgetField("wastePercent", "Waste allowance", input.wastePercent ?? 0, 0, 100, false, budgetErrors);
   const packSize = readBudgetField("packSize", "Sheets per pack", input.packSize, 1, MAX_PACK_SIZE, true, budgetErrors);
-  const packPrice = readBudgetField("packPrice", "Price per pack", input.packPrice, 0, MAX_MONEY_INPUT, false, budgetErrors);
-  const sheetPrice = readBudgetField("sheetPrice", "Price per sheet", input.sheetPrice, 0, MAX_MONEY_INPUT, false, budgetErrors);
-  if (input.packPrice !== undefined && input.packSize === undefined) {
+  const packPrice = readPrice("packPrice", "Price per pack", input.packPrice, budgetErrors);
+  const sheetPrice = readPrice("sheetPrice", "Cost per sheet", input.sheetPrice, budgetErrors);
+  const hasPackPrice = packPrice !== null || budgetErrors.packPrice !== undefined;
+  const hasSheetPrice = sheetPrice !== null || budgetErrors.sheetPrice !== undefined;
+  if (hasPackPrice && input.packSize === undefined) {
     budgetErrors.packSize ??= "Enter the number of sheets per pack to estimate whole-pack cost.";
   }
 
@@ -476,43 +527,48 @@ export function calculateSignatureBudget(schedule: SignatureSchedule, input: Sig
   const packsRequired = plannedPaperSheets === null || packSize === null
     ? null
     : Math.ceil(plannedPaperSheets / packSize);
-  const packPriceMissing = packSize !== null && input.packPrice === undefined;
-  const paperConsumedCostUnavailableReason = plannedPaperSheets === null
-    ? null
-    : input.sheetPrice !== undefined && sheetPrice === null
-      ? "Correct the cost per sheet to estimate planned-paper cost."
-      : input.sheetPrice !== undefined
-        ? null
-        : input.packPrice !== undefined && packPrice === null
-          ? "Correct the pack price to estimate planned-paper cost."
-          : input.packPrice !== undefined && (packSize === null || input.packSize === undefined)
-            ? "Enter a valid pack size to estimate planned-paper cost from the pack price."
-            : packPriceMissing
-              ? "Enter a pack price or cost per sheet to estimate paper cost."
-              : "Enter a cost per sheet or a pack price and pack size to estimate paper cost.";
-
-  let paperConsumedCost: number | null = null;
-  if (plannedPaperSheets !== null && input.sheetPrice !== undefined && sheetPrice !== null) {
-    try {
-      paperConsumedCost = roundMoneyProduct(sheetPrice, plannedPaperSheets, 1, currency.minorUnits);
-    } catch (error) {
-      addCostError(budgetErrors, "sheetPrice", error);
-    }
-  } else if (plannedPaperSheets !== null && input.sheetPrice === undefined && packPrice !== null && packSize !== null) {
-    try {
-      paperConsumedCost = roundMoneyProduct(packPrice, plannedPaperSheets, packSize, currency.minorUnits);
-    } catch (error) {
-      addCostError(budgetErrors, "packPrice", error);
+  const packPriceMissing = packSize !== null && !hasPackPrice;
+  let paperConsumedMinorUnits: bigint | null = null;
+  let paperConsumedCostUnavailableReason: string | null = null;
+  if (plannedPaperSheets !== null) {
+    const divisor = hasSheetPrice ? 1 : packSize;
+    const rate = hasSheetPrice ? sheetPrice : packPrice;
+    if (rate !== null && divisor !== null) {
+      try {
+        paperConsumedMinorUnits = roundMoneyProduct(rate, plannedPaperSheets, divisor, currency.minorUnits);
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        budgetErrors[hasSheetPrice ? "sheetPrice" : "packPrice"] = error.message;
+        paperConsumedCostUnavailableReason = `Planned-paper cost unavailable. ${error.message}`;
+      }
+    } else if (hasSheetPrice) {
+      paperConsumedCostUnavailableReason = "Correct the cost per sheet to estimate planned-paper cost.";
+    } else if (hasPackPrice) {
+      paperConsumedCostUnavailableReason = packPrice === null
+        ? "Correct the pack price to estimate planned-paper cost."
+        : "Enter a valid pack size to estimate planned-paper cost from the pack price.";
+    } else {
+      paperConsumedCostUnavailableReason = packPriceMissing
+        ? "Enter a pack price or cost per sheet to estimate paper cost."
+        : "Enter a cost per sheet or a pack price and pack size to estimate paper cost.";
     }
   }
 
-  let packsPurchasedCost: number | null = null;
+  let packsPurchasedMinorUnits: bigint | null = null;
+  let packsPurchasedCostUnavailableReason: string | null = null;
   if (packsRequired !== null && packPrice !== null) {
     try {
-      packsPurchasedCost = roundMoneyProduct(packPrice, packsRequired, 1, currency.minorUnits);
+      packsPurchasedMinorUnits = roundMoneyProduct(packPrice, packsRequired, 1, currency.minorUnits);
     } catch (error) {
-      addCostError(budgetErrors, "packPrice", error);
+      if (!(error instanceof RangeError)) throw error;
+      budgetErrors.packPrice = error.message;
+      packsPurchasedCostUnavailableReason = `Whole-pack purchase cost unavailable. ${error.message}`;
     }
+  } else if (packsRequired !== null) {
+    packsPurchasedCostUnavailableReason = hasPackPrice ? "Correct the pack price to estimate whole-pack purchase cost."
+      : "Enter a pack price to estimate whole-pack purchase cost.";
+  } else if (plannedPaperSheets !== null && hasPackPrice) {
+    packsPurchasedCostUnavailableReason = "Enter a valid pack size to estimate whole-pack purchase cost.";
   }
 
   const budgetErrorKeys = Object.keys(budgetErrors);
@@ -528,12 +584,17 @@ export function calculateSignatureBudget(schedule: SignatureSchedule, input: Sig
     plannedPaperSheets,
     packSize,
     packsRequired,
-    packPrice,
-    sheetPrice,
-    paperConsumedCost,
-    packsPurchasedCost,
+    packPrice: packPrice && typeof input.packPrice === "number" ? input.packPrice : null,
+    sheetPrice: sheetPrice && typeof input.sheetPrice === "number" ? input.sheetPrice : null,
+    packPriceText: packPrice?.text ?? null,
+    sheetPriceText: sheetPrice?.text ?? null,
+    paperConsumedCost: compatibleCost(paperConsumedMinorUnits, currency.minorUnits),
+    packsPurchasedCost: compatibleCost(packsPurchasedMinorUnits, currency.minorUnits),
+    paperConsumedMinorUnits,
+    packsPurchasedMinorUnits,
     packPriceMissing,
     paperConsumedCostUnavailableReason,
+    packsPurchasedCostUnavailableReason,
   };
 }
 

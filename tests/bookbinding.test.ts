@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
 import { calculateReading } from "../client/src/lib/readingCalculator";
 import {
   MAX_COPIES,
@@ -18,6 +20,7 @@ import {
   calculateWordCountPageRange,
   calculateWordCountPages,
   convertLength,
+  formatPaperCost,
   millimetersToUnit,
   planSignatures,
   resolveBookbindingCurrency,
@@ -277,6 +280,213 @@ test("currency rounding uses recognized minor units and custom labels stay label
   assert.equal(blank.paperConsumedCost, 0.01);
   assert.equal(custom.paperConsumedCost, 0.01);
   assert.equal(unknown.paperConsumedCost, 0.01);
+});
+
+test("exact price text is validated and rounded once at the currency precision", () => {
+  const schedule = calculateSignatureSchedule({ pages: 4, mode: "fixed", preferredSheetsPerSignature: 1 });
+  for (const [sheetPrice, currency, copies, expected] of [
+    ["1.00499999999999999", "USD", 1, "1.00"],
+    ["1.005", "USD", 1, "1.01"],
+    ["+.004", "USD", 250, "1.00"],
+    [".004", "KWD", 1, "0.004"],
+    ["0.5", "JPY", 1, "1"],
+    ["-0.00", "USD", 1, "0.00"],
+  ] as const) {
+    const budget = calculateSignatureBudget(schedule, { sheetPrice, currency, copies });
+    assert.equal(budget.valid, true);
+    assert.equal(budget.sheetPriceText, sheetPrice);
+    assert.notEqual(budget.paperConsumedMinorUnits, null);
+    assert.equal(formatPaperCost(budget.paperConsumedMinorUnits!, budget.currency.minorUnits), expected);
+  }
+  assert.equal(calculateSignatureBudget(schedule, { sheetPrice: " " }).paperConsumedMinorUnits, null);
+  const ceiling = calculateSignatureBudget(schedule, { sheetPrice: "1000000.000000000000000000000" });
+  assert.equal(ceiling.valid, true);
+  for (const sheetPrice of ["1e0", "1,000", "1.", ".", "1.2.3", "-.00000000000000001", "1000000.000000000000000000001", "." + "1".repeat(30)]) {
+    const budget = calculateSignatureBudget(schedule, { sheetPrice, packSize: 2, packPrice: "3.005" });
+    assert.ok(budget.budgetErrors.sheetPrice, sheetPrice);
+    assert.equal(budget.sheetPriceText, null);
+    assert.equal(budget.paperConsumedMinorUnits, null);
+    assert.equal(budget.plannedPaperSheets, 1);
+    assert.equal(budget.packsRequired, 1);
+    assert.equal(budget.packsPurchasedMinorUnits, BigInt(301));
+  }
+  const fromPack = calculateSignatureBudget(schedule, { packSize: 2, packPrice: "3.005" });
+  assert.equal(fromPack.paperConsumedMinorUnits, BigInt(150));
+  assert.equal(fromPack.packsPurchasedMinorUnits, BigInt(301));
+  assert.equal(fromPack.paperConsumedCostUnavailableReason, null);
+  assert.equal(fromPack.packsPurchasedCostUnavailableReason, null);
+});
+
+test("ISO accounting minor units stay fixed when Intl.supportedValuesOf is absent", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(Intl, "supportedValuesOf");
+  const codes = ["usd", "jpy", "kwd", "iqd", "vnd", "clf", "xau", ""] as const;
+  const withIntl = codes.map(resolveBookbindingCurrency);
+  assert.deepEqual(withIntl.map(({ minorUnits }) => minorUnits), [2, 0, 3, 3, 0, 4, 2, 2]);
+  assert.equal(withIntl[3].label, "IQD");
+  assert.equal(withIntl[6].kind, "custom-label");
+  try {
+    Reflect.deleteProperty(Intl, "supportedValuesOf");
+    assert.deepEqual(codes.map(resolveBookbindingCurrency), withIntl);
+  } finally {
+    if (descriptor) Object.defineProperty(Intl, "supportedValuesOf", descriptor);
+  }
+});
+
+test("paper budgets use the inclusive trillion-unit ceiling at each supported precision", () => {
+  const schedule = calculateSignatureSchedule({ pages: 4, mode: "fixed", preferredSheetsPerSignature: 1 });
+  for (const [currency, digits] of [["VND", 0], ["USD", 2], ["KWD", 3], ["CLF", 4]] as const) {
+    const factor = BigInt(10) ** BigInt(digits);
+    const limit = BigInt(1_000_000_000_000) * factor;
+    const atLimit = calculateSignatureBudget(schedule, { extraSheets: 999_999, sheetPrice: "1000000", currency });
+    assert.equal(atLimit.paperConsumedMinorUnits, limit);
+    const divisor = BigInt(1_000_001);
+    const fractionScale = BigInt(10) ** BigInt(20);
+    const justOver = (limit + BigInt(1)) * fractionScale / (divisor * factor);
+    const rate = `${justOver / fractionScale}.${String(justOver % fractionScale).padStart(20, "0")}`;
+    const above = calculateSignatureBudget(schedule, { extraSheets: 1_000_000, sheetPrice: rate, currency, packSize: 2, packPrice: "1" });
+    assert.equal(above.paperConsumedMinorUnits, null);
+    assert.match(above.budgetErrors.sheetPrice ?? "", /no more than 1,000,000,000,000/);
+    assert.equal(above.plannedPaperSheets, 1_000_001);
+    assert.equal(above.packsRequired, 500_001);
+    assert.equal(above.packsPurchasedMinorUnits, BigInt(500_001) * factor);
+  }
+  const large = calculateSignatureBudget(schedule, { extraSheets: 999_999, sheetPrice: "999999.9999999999", currency: "CLF" });
+  assert.equal(formatPaperCost(large.paperConsumedMinorUnits!, 4), "999,999,999,999.9999");
+  const vnd = planSignatures({ pages: 400, mode: "fixed", preferredSheetsPerSignature: 1, copies: 1_001, sheetPrice: "10000", currency: "VND" });
+  assert.equal(vnd.plannedPaperSheets, 100_100);
+  assert.equal(formatPaperCost(vnd.paperConsumedMinorUnits!, 0), "1,001,000,000");
+});
+
+test("calculator routes preserve valid budget output and padding provenance through display and copy", async () => {
+  const { act, createElement } = React;
+  const dom = new JSDOM("<!doctype html><main></main>", { url: "https://example.test/tools/word-count-to-pages/" });
+  const window = dom.window;
+  const { document } = window;
+  const globals = {
+    React, window, document, navigator: window.navigator, history: window.history, location: window.location,
+    addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window),
+    dispatchEvent: window.dispatchEvent.bind(window), Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.getOwnPropertyDescriptors(globalThis);
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  }
+  const calls: unknown[][] = [];
+  Object.assign(window, { gtag: (...args: unknown[]) => calls.push(args) });
+  let copied = "";
+  let deny = false;
+  Object.defineProperty(window.navigator, "clipboard", {
+    value: { async writeText(text: string) { if (deny) throw new Error("Denied"); copied = text; } },
+  });
+  const { createRoot } = await import("react-dom/client");
+  const { Route } = await import("wouter");
+  const { seoRoutes } = await import("../client/src/lib/seo");
+  const { WordCountToPages, BookbindingSignatureCalculator, BookSpineCalculator, BookCoverSizeCalculator } =
+    await import("../client/src/pages/bookbinding-calculators");
+  const root = createRoot(document.querySelector("main")!);
+  const click = (selector: string, text: string) => act(async () => {
+    const element = [...document.querySelectorAll<HTMLElement>(selector)].find((item) => item.textContent?.includes(text));
+    assert.ok(element, text);
+    element.click();
+  });
+  const field = async (label: string, value: string) => act(async () => {
+    const labelElement = [...document.querySelectorAll("label")].find((item) => item.textContent === label);
+    const input = labelElement?.control;
+    assert.ok(input, label);
+    const prototype = input instanceof window.HTMLSelectElement ? window.HTMLSelectElement.prototype : window.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new window.Event(input instanceof window.HTMLSelectElement ? "change" : "input", { bubbles: true }));
+  });
+  const row = (name: string) => [...document.querySelectorAll("dt")].find((item) => item.textContent === name)?.nextElementSibling?.textContent;
+  const copy = () => click("button", "Copy planning summary");
+  try {
+    await act(async () => root.render(createElement(React.Fragment, null,
+      createElement(Route, { path: seoRoutes.wordCountToPages.path + "/", component: WordCountToPages }),
+      createElement(Route, { path: seoRoutes.bookbindingSignatureCalculator.path + "/", component: BookbindingSignatureCalculator }),
+      createElement(Route, { path: seoRoutes.bookSpineCalculator.path + "/", component: BookSpineCalculator }),
+      createElement(Route, { path: seoRoutes.bookCoverSizeCalculator.path + "/", component: BookCoverSizeCalculator }),
+    )));
+    await field("Starting point", "known");
+    await field("Actual typeset pages", "250");
+    await click("a", "Plan signatures for 250 pages");
+    assert.equal(row("Padded publication pages per copy"), "252");
+    await field("Sheets per paper pack", "50");
+    await field("Currency symbol or code", "usd");
+    await field("Price per pack", "10.005");
+    await field("Cost per sheet", ".335");
+    assert.equal(row("Estimated cost of planned paper"), "USD 21.11");
+    assert.equal(row("Estimated whole-pack purchase cost"), "USD 20.01");
+    await copy();
+    assert.match(copied, /Estimated cost of planned paper: USD 21\.11/);
+    await field("Cost per sheet", "bad");
+    assert.equal(row("Estimated cost of planned paper"), undefined);
+    assert.equal(row("Estimated whole-pack purchase cost"), "USD 20.01");
+    assert.equal(row("Total planned paper sheets"), "63");
+    assert.ok(document.querySelector("table"));
+    await copy();
+    assert.doesNotMatch(copied, /21\.11|Cost per sheet:|Estimated cost of planned paper:|bad/);
+    assert.match(copied, /Estimated whole-pack purchase cost: USD 20\.01/);
+    await field("Cost per sheet", ".336");
+    assert.equal(row("Estimated cost of planned paper"), "USD 21.17");
+    await field("Price per pack", "bad");
+    assert.equal(row("Estimated cost of planned paper"), "USD 21.17");
+    assert.equal(row("Estimated whole-pack purchase cost"), undefined);
+    await copy();
+    assert.match(copied, /Estimated cost of planned paper: USD 21\.17/);
+    assert.doesNotMatch(copied, /Price per pack:|Estimated whole-pack purchase cost:/);
+    await click("a", "Estimate the spine for 252 padded pages");
+    await field("Paper thickness per leaf (mm)", ".10");
+    assert.equal(row("Physical leaves"), "126");
+    assert.equal(row("Estimated spine design width"), "12.6 mm");
+    assert.equal(row("Page count source"), "Known or typeset · padded by the signature planner");
+    await field("Page count source", "estimated");
+    assert.equal(row("Page count source"), "Estimated · padded by the signature planner");
+    await copy();
+    assert.match(copied, /Page count source: Estimated · padded by the signature planner/);
+    deny = true;
+    await copy();
+    const manual = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Planning summary"]')!;
+    assert.equal(manual.value, copied);
+    assert.equal(document.activeElement, manual);
+    assert.equal(manual.selectionEnd, manual.value.length);
+    await field("Measurement unit", "cm");
+    assert.equal(row("Estimated spine design width"), "1.26 cm");
+    await field("Final publication pages", "254");
+    assert.equal(row("Page count source"), "Manual entry, source unspecified");
+    assert.equal(row("Physical leaves"), "127");
+    await click("a", "Use this estimated spine width");
+    assert.equal(window.location.pathname, seoRoutes.bookCoverSizeCalculator.path + "/");
+    assert.equal(row("Estimated spine width"), "12.7 mm");
+    assert.equal(row("Flat trim dimensions"), "308.7 × 210 mm");
+    assert.equal(window.location.search, "");
+    assert.equal(window.location.hash, "");
+    const handoffs = calls.filter(([, event]) => event === "bookbinding_related_calculator_opened");
+    assert.equal(handoffs.length, 3);
+    assert.doesNotMatch(JSON.stringify(calls), /250|252|12\.6|USD|padded/);
+
+    await act(async () => window.history.pushState(null, "", seoRoutes.wordCountToPages.path + "/"));
+    await field("Words-per-page assumption", "single");
+    await field("Words per page", "250");
+    await field("Total word count", "10000000");
+    await click("a", "Plan signatures for 40,000 pages");
+    await field("Signature method", "fixed");
+    await field("Preferred sheets per signature", "128");
+    assert.equal(row("Padded publication pages per copy"), "40,448");
+    await click("a", "Estimate the spine for 40,448 padded pages");
+    await field("Paper thickness per leaf (mm)", ".01");
+    assert.equal(row("Physical leaves"), "20,224");
+    assert.equal(row("Page count source"), "Estimated · padded by the signature planner");
+    assert.equal(window.location.search, "");
+    assert.equal(calls.filter(([, event]) => event === "bookbinding_related_calculator_opened").length, 5);
+  } finally {
+    await act(async () => root.unmount());
+    for (const key of Object.keys(globals)) {
+      if (saved[key]) Object.defineProperty(globalThis, key, saved[key]);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+    window.close();
+  }
 });
 
 test("pack prices retain fractional rates, distinguish consumed and purchased cost, and report missing prices", () => {
