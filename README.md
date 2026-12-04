@@ -258,6 +258,14 @@ copies. Extras are a separate allowance for the whole job. Each cover face
 uses the selected finished trim. The optional safe inset is chosen by the
 user and applies to the front and back faces.
 
+The paper planner keeps fractional unit prices through the calculation and
+rounds final totals to the recognized currency's minor units. Blank entries,
+custom labels, and unsupported codes use two decimal places. A currency change
+controls display and rounding. Enter each price in the same currency.
+Consumed cost uses a sheet price when supplied, or a unit rate derived from
+pack price and size. The cost of buying whole packs requires a pack price.
+Invalid budget inputs leave the signature schedule and its page handoff usable.
+
 Lengths use millimeters internally. Display supports millimeters, centimeters,
 and inches with 25.4 mm per inch. The signature planner accepts up to 40,000
 source pages and 10,000 signatures per copy. Leaf caliper accepts 0.001–10 mm
@@ -265,9 +273,10 @@ and the spine estimate is limited to 500 mm. Cover trim accepts 30–1,000 mm
 per side, with up to 100 mm of outer bleed per edge. An inset must leave
 positive space inside each cover face.
 
-Explicit links forward one numeric planning value to the next calculator in
-the same tab. The sequence uses the selected estimate or actual page count,
-the padded signature page count, then the estimated spine width. Every calculator
+Explicit links forward the selected planning value to the next calculator in
+the same tab. A page count carries its estimated or known source through
+signature padding into the spine calculator. The spine width remains an
+estimate. Every calculator
 has a copyable summary and works from manual input. The tools retain drafts
 in memory and analytics carry the fixed calculator identifier and route.
 

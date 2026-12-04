@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Clipboard, Ruler } from "lucide-react";
 import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
@@ -13,22 +13,26 @@ export const linkClass = "inline-flex min-h-11 items-center gap-1 font-medium te
 export type ResultRow = readonly [label: string, value: string];
 export type PlanResult = { rows: readonly ResultRow[]; inputs: readonly ResultRow[]; notes: readonly string[] };
 
-export function useCalculatorActivity(id: BookbindingCalculatorId, ready: boolean) {
+export function useCalculatorActivity(id: BookbindingCalculatorId, ready: boolean, handoffAccepted = false) {
   const started = useRef(false);
   const completed = useRef(false);
   const [engaged, setEngaged] = useState(false);
+  const begin = useCallback(() => {
+    if (started.current) return;
+    started.current = true;
+    trackBookbindingEvent("bookbinding_calculator_started", id);
+    setEngaged(true);
+  }, [id]);
+  useEffect(() => {
+    if (handoffAccepted) begin();
+  }, [begin, handoffAccepted]);
   useEffect(() => {
     if (engaged && ready && !completed.current) {
       completed.current = true;
       trackBookbindingEvent("bookbinding_calculation_completed", id);
     }
   }, [id, engaged, ready]);
-  return () => {
-    if (started.current) return;
-    started.current = true;
-    trackBookbindingEvent("bookbinding_calculator_started", id);
-    setEngaged(true);
-  };
+  return begin;
 }
 
 function parseField(raw: string, options: NumericInputOptions) {

@@ -12,7 +12,7 @@ export const MAX_SPINE_WIDTH_MM = 500;
 export const MAX_BLEED_MM = 100;
 export const MAX_SAFE_INSET_MM = 100;
 export const MAX_MONEY_INPUT = 1_000_000;
-export const MAX_MONEY_TOTAL = 1_000_000_000_000;
+export const MAX_MONEY_TOTAL = 1_000_000_000;
 export const MIN_PAPER_CALIPER_MM = 0.001;
 export const MAX_PAPER_CALIPER_MM = 10;
 
@@ -164,19 +164,25 @@ export function calculateKnownPageCount(pages: number): KnownPageCount {
 
 export type SignatureMode = "fixed" | "balanced";
 
-export interface SignaturePlanInput {
+export interface SignatureScheduleInput {
   pages: number;
   mode: SignatureMode;
   preferredSheetsPerSignature: number;
   minimumSheetsPerSignature?: number;
   maximumSheetsPerSignature?: number;
+}
+
+export interface SignatureBudgetInput {
   copies?: number;
   extraSheets?: number;
   wastePercent?: number;
   packSize?: number;
   packPrice?: number;
   sheetPrice?: number;
+  currency?: string;
 }
+
+export type SignaturePlanInput = SignatureScheduleInput & SignatureBudgetInput;
 
 export interface SignatureScheduleRow {
   number: number;
@@ -188,28 +194,87 @@ export interface SignatureScheduleRow {
   cumulativeReadingPageEnd: number;
 }
 
-export interface SignaturePlan {
+export interface SignatureSizeGroup {
+  sheetsPerSignature: number;
+  signatureCount: number;
+  totalFoldedSheets: number;
+}
+
+export interface SignatureSchedule {
   publicationPages: number;
   mode: SignatureMode;
   signatures: SignatureScheduleRow[];
+  signatureGroups: SignatureSizeGroup[];
   signatureCount: number;
   totalFoldedSheets: number;
   totalPageCapacity: number;
   blankPages: number;
   minimumConstraintExtraSheets: number;
   minimumConstraintExtraBlankPages: number;
-  requiredParentSheets: number;
-  copies: number;
-  extraSheets: number;
-  wasteAllowanceSheets: number;
-  plannedPaperSheets: number;
-  packSize: number | null;
-  packsRequired: number | null;
-  paperConsumedCost: number | null;
-  packsPurchasedCost: number | null;
 }
 
-function validateSignatureInput(input: SignaturePlanInput) {
+export type SignatureBudgetField = "copies" | "extraSheets" | "wastePercent" | "packSize" | "packPrice" | "sheetPrice";
+
+export type CurrencyKind = "blank" | "recognized-code" | "custom-label";
+
+export interface CurrencyResolution {
+  label: string;
+  code: string | null;
+  minorUnits: number;
+  kind: CurrencyKind;
+}
+
+export interface SignatureBudgetResult {
+  valid: boolean;
+  budgetErrors: Partial<Record<SignatureBudgetField, string>>;
+  currency: CurrencyResolution;
+  copies: number | null;
+  requiredParentSheets: number | null;
+  extraSheets: number | null;
+  wastePercent: number | null;
+  wasteAllowanceSheets: number | null;
+  plannedPaperSheets: number | null;
+  packSize: number | null;
+  packsRequired: number | null;
+  packPrice: number | null;
+  sheetPrice: number | null;
+  paperConsumedCost: number | null;
+  packsPurchasedCost: number | null;
+  packPriceMissing: boolean;
+  paperConsumedCostUnavailableReason: string | null;
+}
+
+export type SignaturePlan = SignatureSchedule & SignatureBudgetResult;
+
+const FALLBACK_CURRENCY_MINOR_UNITS: Readonly<Record<string, number>> = {
+  USD: 2, CAD: 2, EUR: 2, GBP: 2, AUD: 2, NZD: 2, CHF: 2, CNY: 2, HKD: 2, SGD: 2,
+  MXN: 2, BRL: 2, INR: 2, KRW: 0, JPY: 0, KWD: 3, BHD: 3, JOD: 3, OMR: 3, TND: 3,
+};
+
+type IntlWithCurrencyValues = typeof Intl & { supportedValuesOf?: (key: "currency") => string[] };
+
+function recognizedCurrencyMinorUnits(code: string): number | null {
+  const supportedValuesOf = (Intl as IntlWithCurrencyValues).supportedValuesOf;
+  if (typeof supportedValuesOf === "function") {
+    if (!supportedValuesOf("currency").includes(code)) return null;
+    return new Intl.NumberFormat("en-US", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits ?? 2;
+  }
+  return Object.prototype.hasOwnProperty.call(FALLBACK_CURRENCY_MINOR_UNITS, code)
+    ? FALLBACK_CURRENCY_MINOR_UNITS[code] ?? null
+    : null;
+}
+
+/** Blank and custom labels use two fractional digits; only runtime-recognized ISO codes alter rounding precision. */
+export function resolveBookbindingCurrency(input?: string): CurrencyResolution {
+  const label = input?.trim() ?? "";
+  if (!label) return { label: "", code: null, minorUnits: 2, kind: "blank" };
+  const code = /^[A-Za-z]{3}$/.test(label) ? label.toUpperCase() : null;
+  const minorUnits = code === null ? null : recognizedCurrencyMinorUnits(code);
+  if (code !== null && minorUnits !== null) return { label: code, code, minorUnits, kind: "recognized-code" };
+  return { label, code: null, minorUnits: 2, kind: "custom-label" };
+}
+
+function validateSignatureScheduleInput(input: SignatureScheduleInput) {
   assertPageCount(input.pages, "Publication pages for signature planning");
   assertIntegerRange("Publication pages for signature planning", input.pages, 1, MAX_SIGNATURE_PLANNING_PAGES);
   if (input.mode !== "fixed" && input.mode !== "balanced") throw new RangeError("Choose fixed-size or balanced signatures.");
@@ -221,17 +286,7 @@ function validateSignatureInput(input: SignaturePlanInput) {
   if (minimum > maximum || input.preferredSheetsPerSignature < minimum || input.preferredSheetsPerSignature > maximum) {
     throw new RangeError("Choose minimum, preferred, and maximum signature sizes in ascending order.");
   }
-  const copies = input.copies ?? 1;
-  const extraSheets = input.extraSheets ?? 0;
-  const wastePercent = input.wastePercent ?? 0;
-  assertIntegerRange("Number of copies", copies, 1, MAX_COPIES);
-  assertIntegerRange("Extra sheets", extraSheets, 0, MAX_EXTRA_SHEETS);
-  assertFiniteRange("Waste allowance", wastePercent, 0, 100);
-  if (input.packSize !== undefined) assertIntegerRange("Sheets per pack", input.packSize, 1, MAX_PACK_SIZE);
-  if (input.packPrice !== undefined) assertFiniteRange("Price per pack", input.packPrice, 0, MAX_MONEY_INPUT);
-  if (input.sheetPrice !== undefined) assertFiniteRange("Price per sheet", input.sheetPrice, 0, MAX_MONEY_INPUT);
-  if (input.packPrice !== undefined && input.packSize === undefined) throw new RangeError("Enter the pack size to estimate the cost of whole packs.");
-  return { minimum, maximum, copies, extraSheets, wastePercent };
+  return { minimum, maximum };
 }
 
 function balancedSheetCounts(totalSheets: number, preferred: number, minimum: number, maximum: number): number[] {
@@ -249,18 +304,21 @@ function balancedSheetCounts(totalSheets: number, preferred: number, minimum: nu
   return sheetCounts;
 }
 
-function roundMoneyProduct(unitPrice: number, quantity: number, divisor = 1): number {
-  if (!Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isSafeInteger(quantity) || quantity < 0 || !Number.isSafeInteger(divisor) || divisor < 1) {
+function roundMoneyProduct(unitPrice: number, quantity: number, divisor: number, minorUnits: number): number {
+  if (!Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isSafeInteger(quantity) || quantity < 0 || !Number.isSafeInteger(divisor) || divisor < 1 || !Number.isSafeInteger(minorUnits) || minorUnits < 0 || minorUnits > 4) {
     throw new RangeError(`Calculated paper cost must be no more than ${formatNumber(MAX_MONEY_TOTAL, 2)}.`);
   }
   const { numerator, denominator } = decimalRatio(unitPrice);
   const resultDenominator = denominator * BigInt(divisor);
-  const centsNumerator = numerator * BigInt(quantity) * BigInt(100);
-  const roundedCents = (centsNumerator + resultDenominator / BigInt(2)) / resultDenominator;
-  if (roundedCents > BigInt(MAX_MONEY_TOTAL) * BigInt(100)) {
-    throw new RangeError(`Calculated paper cost must be no more than ${formatNumber(MAX_MONEY_TOTAL, 2)}.`);
+  const scale = powerOfTen(minorUnits);
+  const scaledNumerator = numerator * BigInt(quantity) * scale;
+  const roundedMinorUnits = (scaledNumerator + resultDenominator / BigInt(2)) / resultDenominator;
+  // Reserve enough precision for the final division and display, including four-place currencies.
+  const limit = Math.min(MAX_MONEY_TOTAL * Number(scale), 2 ** 52);
+  if (roundedMinorUnits > BigInt(limit)) {
+    throw new RangeError(`Calculated paper cost must be no more than ${formatNumber(limit / Number(scale), minorUnits)}.`);
   }
-  return Number(roundedCents) / 100;
+  return Number(roundedMinorUnits) / Number(scale);
 }
 
 function decimalRatio(value: number): { numerator: bigint; denominator: bigint } {
@@ -285,7 +343,7 @@ function ceilPercentOf(value: number, percent: number): number {
   return Number((scaledNumerator + scaledDenominator - BigInt(1)) / scaledDenominator);
 }
 
-function signatureSheetCounts(input: SignaturePlanInput, minimum: number, maximum: number): { sheetCounts: number[]; minimumConstraintExtraSheets: number } {
+function signatureSheetCounts(input: SignatureScheduleInput, minimum: number, maximum: number): { sheetCounts: number[]; minimumConstraintExtraSheets: number } {
   const requiredSheets = Math.ceil(input.pages / 4);
   if (input.mode === "fixed") {
     const signatureCapacity = input.preferredSheetsPerSignature * 4;
@@ -312,8 +370,8 @@ function signatureSheetCounts(input: SignaturePlanInput, minimum: number, maximu
   throw new RangeError("These signature size limits cannot produce a valid plan.");
 }
 
-export function planSignatures(input: SignaturePlanInput): SignaturePlan {
-  const { minimum, maximum, copies, extraSheets, wastePercent } = validateSignatureInput(input);
+export function calculateSignatureSchedule(input: SignatureScheduleInput): SignatureSchedule {
+  const { minimum, maximum } = validateSignatureScheduleInput(input);
   const { sheetCounts, minimumConstraintExtraSheets } = signatureSheetCounts(input, minimum, maximum);
   const totalFoldedSheets = sheetCounts.reduce((total, sheets) => total + sheets, 0);
   const totalPageCapacity = totalFoldedSheets * 4;
@@ -340,35 +398,149 @@ export function planSignatures(input: SignaturePlanInput): SignaturePlan {
     signatures.push(row);
   });
 
-  const requiredParentSheets = totalFoldedSheets * copies;
-  const wasteAllowanceSheets = ceilPercentOf(requiredParentSheets, wastePercent);
-  const plannedPaperSheets = requiredParentSheets + extraSheets + wasteAllowanceSheets;
-  const packSize = input.packSize ?? null;
-  const packsRequired = packSize === null ? null : Math.ceil(plannedPaperSheets / packSize);
+  const groups = new Map<number, SignatureSizeGroup>();
+  for (const signature of signatures) {
+    const group = groups.get(signature.sheets);
+    if (group) {
+      group.signatureCount += 1;
+      group.totalFoldedSheets += signature.sheets;
+    } else {
+      groups.set(signature.sheets, {
+        sheetsPerSignature: signature.sheets,
+        signatureCount: 1,
+        totalFoldedSheets: signature.sheets,
+      });
+    }
+  }
+
   return {
     publicationPages: input.pages,
     mode: input.mode,
     signatures,
+    signatureGroups: Array.from(groups.values()),
     signatureCount: sheetCounts.length,
     totalFoldedSheets,
     totalPageCapacity,
     blankPages,
     minimumConstraintExtraSheets,
     minimumConstraintExtraBlankPages: minimumConstraintExtraSheets * 4,
-    requiredParentSheets,
+  };
+}
+
+function readBudgetField(
+  field: SignatureBudgetField,
+  label: string,
+  value: number | undefined,
+  min: number,
+  max: number,
+  integer: boolean,
+  errors: Partial<Record<SignatureBudgetField, string>>,
+): number | null {
+  if (value === undefined) return null;
+  try {
+    if (integer) assertIntegerRange(label, value, min, max);
+    else assertFiniteRange(label, value, min, max);
+    return value;
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    errors[field] = error.message;
+    return null;
+  }
+}
+
+function addCostError(errors: Partial<Record<SignatureBudgetField, string>>, field: "packPrice" | "sheetPrice", error: unknown): void {
+  if (!(error instanceof RangeError)) throw error;
+  errors[field] = error.message;
+}
+
+export function calculateSignatureBudget(schedule: SignatureSchedule, input: SignatureBudgetInput = {}): SignatureBudgetResult {
+  const budgetErrors: Partial<Record<SignatureBudgetField, string>> = {};
+  const copies = readBudgetField("copies", "Number of copies", input.copies ?? 1, 1, MAX_COPIES, true, budgetErrors);
+  const extraSheets = readBudgetField("extraSheets", "Extra sheets", input.extraSheets ?? 0, 0, MAX_EXTRA_SHEETS, true, budgetErrors);
+  const wastePercent = readBudgetField("wastePercent", "Waste allowance", input.wastePercent ?? 0, 0, 100, false, budgetErrors);
+  const packSize = readBudgetField("packSize", "Sheets per pack", input.packSize, 1, MAX_PACK_SIZE, true, budgetErrors);
+  const packPrice = readBudgetField("packPrice", "Price per pack", input.packPrice, 0, MAX_MONEY_INPUT, false, budgetErrors);
+  const sheetPrice = readBudgetField("sheetPrice", "Price per sheet", input.sheetPrice, 0, MAX_MONEY_INPUT, false, budgetErrors);
+  if (input.packPrice !== undefined && input.packSize === undefined) {
+    budgetErrors.packSize ??= "Enter the number of sheets per pack to estimate whole-pack cost.";
+  }
+
+  const currency = resolveBookbindingCurrency(input.currency);
+  const requiredParentSheets = copies === null ? null : schedule.totalFoldedSheets * copies;
+  const wasteAllowanceSheets = requiredParentSheets === null || wastePercent === null
+    ? null
+    : ceilPercentOf(requiredParentSheets, wastePercent);
+  const plannedPaperSheets = requiredParentSheets === null || extraSheets === null || wasteAllowanceSheets === null
+    ? null
+    : requiredParentSheets + extraSheets + wasteAllowanceSheets;
+  const packsRequired = plannedPaperSheets === null || packSize === null
+    ? null
+    : Math.ceil(plannedPaperSheets / packSize);
+  const packPriceMissing = packSize !== null && input.packPrice === undefined;
+  const paperConsumedCostUnavailableReason = plannedPaperSheets === null
+    ? null
+    : input.sheetPrice !== undefined && sheetPrice === null
+      ? "Correct the cost per sheet to estimate planned-paper cost."
+      : input.sheetPrice !== undefined
+        ? null
+        : input.packPrice !== undefined && packPrice === null
+          ? "Correct the pack price to estimate planned-paper cost."
+          : input.packPrice !== undefined && (packSize === null || input.packSize === undefined)
+            ? "Enter a valid pack size to estimate planned-paper cost from the pack price."
+            : packPriceMissing
+              ? "Enter a pack price or cost per sheet to estimate paper cost."
+              : "Enter a cost per sheet or a pack price and pack size to estimate paper cost.";
+
+  let paperConsumedCost: number | null = null;
+  if (plannedPaperSheets !== null && input.sheetPrice !== undefined && sheetPrice !== null) {
+    try {
+      paperConsumedCost = roundMoneyProduct(sheetPrice, plannedPaperSheets, 1, currency.minorUnits);
+    } catch (error) {
+      addCostError(budgetErrors, "sheetPrice", error);
+    }
+  } else if (plannedPaperSheets !== null && input.sheetPrice === undefined && packPrice !== null && packSize !== null) {
+    try {
+      paperConsumedCost = roundMoneyProduct(packPrice, plannedPaperSheets, packSize, currency.minorUnits);
+    } catch (error) {
+      addCostError(budgetErrors, "packPrice", error);
+    }
+  }
+
+  let packsPurchasedCost: number | null = null;
+  if (packsRequired !== null && packPrice !== null) {
+    try {
+      packsPurchasedCost = roundMoneyProduct(packPrice, packsRequired, 1, currency.minorUnits);
+    } catch (error) {
+      addCostError(budgetErrors, "packPrice", error);
+    }
+  }
+
+  const budgetErrorKeys = Object.keys(budgetErrors);
+  return {
+    valid: budgetErrorKeys.length === 0,
+    budgetErrors,
+    currency,
     copies,
+    requiredParentSheets,
     extraSheets,
+    wastePercent,
     wasteAllowanceSheets,
     plannedPaperSheets,
     packSize,
     packsRequired,
-    paperConsumedCost: input.sheetPrice !== undefined
-      ? roundMoneyProduct(input.sheetPrice, plannedPaperSheets)
-      : input.packPrice !== undefined && packSize !== null
-        ? roundMoneyProduct(input.packPrice, plannedPaperSheets, packSize)
-        : null,
-    packsPurchasedCost: input.packPrice === undefined || packsRequired === null ? null : roundMoneyProduct(input.packPrice, packsRequired),
+    packPrice,
+    sheetPrice,
+    paperConsumedCost,
+    packsPurchasedCost,
+    packPriceMissing,
+    paperConsumedCostUnavailableReason,
   };
+}
+
+export function planSignatures(input: SignaturePlanInput): SignaturePlan {
+  const schedule = calculateSignatureSchedule(input);
+  const budget = calculateSignatureBudget(schedule, input);
+  return { ...schedule, ...budget };
 }
 
 export interface BindingAllowances {

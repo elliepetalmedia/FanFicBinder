@@ -11,6 +11,8 @@ import {
   MIN_PAPER_CALIPER_MM,
   TRIM_SIZE_PRESETS,
   calculateKnownPageCount,
+  calculateSignatureBudget,
+  calculateSignatureSchedule,
   calculateSoftcoverWrap,
   calculateTextBlock,
   calculateWordCountPageRange,
@@ -18,7 +20,9 @@ import {
   convertLength,
   millimetersToUnit,
   planSignatures,
+  resolveBookbindingCurrency,
 } from "../client/src/lib/bookbinding";
+import { formatFoldOffsets } from "../client/src/lib/bookbindingFormatting";
 
 function assertClose(actual: number, expected: number, tolerance = 1e-9): void {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} is not within ${tolerance} of ${expected}.`);
@@ -238,6 +242,128 @@ test("paper planning accounts for copies, extras, exact waste ceilings, packs, a
   assert.equal(exactlyWholeWasteAllowance.paperConsumedCost, null);
 });
 
+test("currency rounding uses recognized minor units and custom labels stay label-only", () => {
+  assert.deepEqual(resolveBookbindingCurrency(), { label: "", code: null, minorUnits: 2, kind: "blank" });
+  assert.deepEqual(resolveBookbindingCurrency("  "), { label: "", code: null, minorUnits: 2, kind: "blank" });
+  assert.deepEqual(resolveBookbindingCurrency("usd"), { label: "USD", code: "USD", minorUnits: 2, kind: "recognized-code" });
+  assert.deepEqual(resolveBookbindingCurrency("KWD"), { label: "KWD", code: "KWD", minorUnits: 3, kind: "recognized-code" });
+  assert.deepEqual(resolveBookbindingCurrency("JPY"), { label: "JPY", code: "JPY", minorUnits: 0, kind: "recognized-code" });
+  assert.deepEqual(resolveBookbindingCurrency("$"), { label: "$", code: null, minorUnits: 2, kind: "custom-label" });
+  assert.deepEqual(resolveBookbindingCurrency("XYZ"), { label: "XYZ", code: null, minorUnits: 2, kind: "custom-label" });
+
+  const kwd = planSignatures({ pages: 4, mode: "fixed", preferredSheetsPerSignature: 1, sheetPrice: 0.004, currency: "KWD" });
+  assert.equal(kwd.sheetPrice, 0.004);
+  assert.equal(kwd.paperConsumedCost, 0.004);
+
+  const usd = planSignatures({
+    pages: 1_000,
+    mode: "balanced",
+    preferredSheetsPerSignature: 5,
+    minimumSheetsPerSignature: 5,
+    maximumSheetsPerSignature: 5,
+    sheetPrice: 0.004,
+    currency: "USD",
+  });
+  assert.equal(usd.totalFoldedSheets, 250);
+  assert.equal(usd.paperConsumedCost, 1);
+  assert.equal(usd.sheetPrice, 0.004);
+
+  const jpyTie = planSignatures({ pages: 4, mode: "fixed", preferredSheetsPerSignature: 1, sheetPrice: 0.5, currency: "JPY" });
+  assert.equal(jpyTie.paperConsumedCost, 1);
+
+  const blank = planSignatures({ pages: 4, mode: "fixed", preferredSheetsPerSignature: 1, sheetPrice: 0.005 });
+  const custom = planSignatures({ pages: 4, mode: "fixed", preferredSheetsPerSignature: 1, sheetPrice: 0.005, currency: "$" });
+  const unknown = planSignatures({ pages: 4, mode: "fixed", preferredSheetsPerSignature: 1, sheetPrice: 0.005, currency: "XYZ" });
+  assert.equal(blank.paperConsumedCost, 0.01);
+  assert.equal(custom.paperConsumedCost, 0.01);
+  assert.equal(unknown.paperConsumedCost, 0.01);
+});
+
+test("pack prices retain fractional rates, distinguish consumed and purchased cost, and report missing prices", () => {
+  const partialPack = planSignatures({
+    pages: 70,
+    mode: "balanced",
+    preferredSheetsPerSignature: 1,
+    minimumSheetsPerSignature: 1,
+    maximumSheetsPerSignature: 1,
+    extraSheets: 52,
+    packSize: 50,
+    packPrice: 10.005,
+    currency: "USD",
+  });
+  assert.equal(partialPack.plannedPaperSheets, 70);
+  assert.equal(partialPack.packsRequired, 2);
+  assert.equal(partialPack.paperConsumedCost, 14.01);
+  assert.equal(partialPack.packsPurchasedCost, 20.01);
+  assert.equal(partialPack.packPrice, 10.005);
+
+  const noPackPrice = planSignatures({
+    pages: 4,
+    mode: "fixed",
+    preferredSheetsPerSignature: 1,
+    packSize: 50,
+  });
+  assert.equal(noPackPrice.valid, true);
+  assert.equal(noPackPrice.packPriceMissing, true);
+  assert.equal(noPackPrice.packsPurchasedCost, null);
+  assert.equal(noPackPrice.paperConsumedCost, null);
+  assert.equal(noPackPrice.paperConsumedCostUnavailableReason, "Enter a pack price or cost per sheet to estimate paper cost.");
+
+  const sheetPriceTakesPrecedence = planSignatures({
+    pages: 4,
+    mode: "fixed",
+    preferredSheetsPerSignature: 1,
+    packSize: 50,
+    sheetPrice: 0.004,
+    currency: "KWD",
+  });
+  assert.equal(sheetPriceTakesPrecedence.paperConsumedCost, 0.004);
+  assert.equal(sheetPriceTakesPrecedence.packsPurchasedCost, null);
+  assert.equal(sheetPriceTakesPrecedence.packPriceMissing, true);
+});
+
+test("signature structure stays available when optional budget fields are invalid", () => {
+  const schedule = calculateSignatureSchedule({ pages: 250, mode: "balanced", preferredSheetsPerSignature: 6 });
+  assert.equal(schedule.totalFoldedSheets, 63);
+  assert.equal(schedule.signatureCount, 11);
+  assert.equal(schedule.signatureGroups.reduce((sum, group) => sum + group.signatureCount, 0), schedule.signatureCount);
+  assert.equal(schedule.signatureGroups.reduce((sum, group) => sum + group.totalFoldedSheets, 0), schedule.totalFoldedSheets);
+  assert.deepEqual(schedule.signatureGroups, [
+    { sheetsPerSignature: 6, signatureCount: 8, totalFoldedSheets: 48 },
+    { sheetsPerSignature: 5, signatureCount: 3, totalFoldedSheets: 15 },
+  ]);
+
+  const invalidBudget = calculateSignatureBudget(schedule, {
+    copies: 0,
+    extraSheets: -1,
+    wastePercent: 101,
+    packSize: 0,
+    packPrice: -1,
+    sheetPrice: Number.NaN,
+  });
+  assert.equal(invalidBudget.valid, false);
+  assert.deepEqual(Object.keys(invalidBudget.budgetErrors).sort(), ["copies", "extraSheets", "packPrice", "packSize", "sheetPrice", "wastePercent"]);
+  assert.equal(invalidBudget.requiredParentSheets, null);
+  assert.equal(invalidBudget.plannedPaperSheets, null);
+  assert.equal(invalidBudget.paperConsumedCost, null);
+  assert.equal(invalidBudget.packsPurchasedCost, null);
+
+  const combined = planSignatures({
+    pages: 250,
+    mode: "balanced",
+    preferredSheetsPerSignature: 6,
+    copies: 0,
+    sheetPrice: -0.01,
+  });
+  assert.equal(combined.signatureCount, 11);
+  assert.equal(combined.totalFoldedSheets, 63);
+  assert.equal(combined.valid, false);
+  assert.equal(combined.budgetErrors.copies !== undefined, true);
+  assert.equal(combined.budgetErrors.sheetPrice !== undefined, true);
+  assert.equal(combined.requiredParentSheets, null);
+  assert.equal(combined.paperConsumedCost, null);
+});
+
 test("signature planning rejects invalid and excessive plans and unsafe currency totals", () => {
   assert.throws(() => planSignatures({ pages: 0, mode: "fixed", preferredSheetsPerSignature: 1 }), RangeError);
   assert.throws(() => planSignatures({ pages: MAX_SIGNATURE_PLANNING_PAGES + 1, mode: "fixed", preferredSheetsPerSignature: 1 }), RangeError);
@@ -260,25 +386,35 @@ test("signature planning rejects invalid and excessive plans and unsafe currency
   assert.equal(paddedToMinimum.minimumConstraintExtraSheets, 1);
   assert.equal(paddedToMinimum.minimumConstraintExtraBlankPages, 4);
   assert.equal(paddedToMinimum.blankPages, 4);
-  assert.throws(() => planSignatures({
+  const invalidCopies = planSignatures({
     pages: 10,
     mode: "fixed",
     preferredSheetsPerSignature: 1,
     copies: MAX_COPIES + 1,
-  }), RangeError);
-  assert.throws(() => planSignatures({
+  });
+  assert.equal(invalidCopies.signatureCount, 3);
+  assert.equal(invalidCopies.budgetErrors.copies !== undefined, true);
+  assert.equal(invalidCopies.requiredParentSheets, null);
+  const incompletePack = planSignatures({
     pages: 10,
     mode: "fixed",
     preferredSheetsPerSignature: 1,
     packPrice: 1,
-  }), RangeError);
-  assert.throws(() => planSignatures({
+  });
+  assert.equal(incompletePack.signatureCount, 3);
+  assert.equal(incompletePack.budgetErrors.packSize !== undefined, true);
+  assert.equal(incompletePack.packsPurchasedCost, null);
+  const oversizedCost = planSignatures({
     pages: MAX_SIGNATURE_PLANNING_PAGES,
     mode: "fixed",
     preferredSheetsPerSignature: 1,
     copies: MAX_COPIES,
     sheetPrice: 1_000_000,
-  }), RangeError);
+  });
+  assert.equal(oversizedCost.signatureCount, 10_000);
+  assert.equal(oversizedCost.valid, false);
+  assert.equal(oversizedCost.paperConsumedCost, null);
+  assert.equal(oversizedCost.budgetErrors.sheetPrice !== undefined, true);
 });
 
 test("spine calculation supports leaf caliper and measured stack methods with binding allowances", () => {
@@ -359,4 +495,17 @@ test("softcover wrap rejects out-of-range dimensions and empty safe areas", () =
   assert.throws(() => calculateSoftcoverWrap({ trimWidthMm: 150, trimHeightMm: 220, spineWidthMm: 501, bleedMm: 3 }), RangeError);
   assert.throws(() => calculateSoftcoverWrap({ trimWidthMm: 150, trimHeightMm: 220, spineWidthMm: 10, bleedMm: 101 }), RangeError);
   assert.throws(() => calculateSoftcoverWrap({ trimWidthMm: 150, trimHeightMm: 220, spineWidthMm: 10, bleedMm: 3, safeInsetMm: 75 }), RangeError);
+});
+
+test("fold offsets distinguish thin spines, explain below-precision gaps, and collapse zero-width folds", () => {
+  const thin = calculateSoftcoverWrap({ trimWidthMm: 150, trimHeightMm: 220, spineWidthMm: 0.0001, bleedMm: 3 });
+  assert.equal(formatFoldOffsets(thin, "mm"), "153 mm and 153.0001 mm");
+  assert.equal(formatFoldOffsets(thin, "mm", "trim"), "150 mm and 150.0001 mm");
+  assert.equal(formatFoldOffsets(thin, "in"), "6.023622 in and 6.023626 in");
+
+  const extremelyThin = calculateSoftcoverWrap({ trimWidthMm: 150, trimHeightMm: 220, spineWidthMm: 1e-9, bleedMm: 3 });
+  assert.equal(formatFoldOffsets(extremelyThin, "mm"), "153 mm and 153 mm. The fold separation is below the displayed precision of 0.000001 mm");
+
+  const zero = calculateSoftcoverWrap({ trimWidthMm: 150, trimHeightMm: 220, spineWidthMm: 0, bleedMm: 3 });
+  assert.equal(formatFoldOffsets(zero, "mm"), "153 mm");
 });

@@ -12,11 +12,12 @@ import { useSEO } from "@/hooks/useSEO";
 import { seoRoutes, type SeoRoute } from "@/lib/seo";
 import { MAX_WORD_COUNT, formatNumber, type NumericInputOptions } from "@/lib/readingCalculator";
 import {
-  calculateKnownPageCount, calculateSoftcoverWrap, calculateTextBlock, calculateWordCountPageRange,
+  calculateKnownPageCount, calculateSignatureBudget, calculateSignatureSchedule, calculateSoftcoverWrap, calculateTextBlock, calculateWordCountPageRange,
   calculateWordCountPages, convertLength, LENGTH_UNITS, MAX_BLEED_MM, MAX_COPIES, MAX_EXTRA_SHEETS, MAX_MONEY_INPUT,
   MAX_PACK_SIZE, MAX_PAPER_CALIPER_MM, MAX_PUBLICATION_PAGES, MAX_SAFE_INSET_MM, MAX_SIGNATURE_PLANNING_PAGES, MAX_SIGNATURE_SHEETS,
-  MAX_SPINE_WIDTH_MM, MAX_TRIM_DIMENSION_MM, MIN_PAPER_CALIPER_MM, planSignatures, TRIM_SIZE_PRESETS,
+  MAX_SPINE_WIDTH_MM, MAX_TRIM_DIMENSION_MM, MIN_PAPER_CALIPER_MM, TRIM_SIZE_PRESETS,
 } from "@/lib/bookbinding";
+import { formatFoldOffsets } from "@/lib/bookbindingFormatting";
 import { consumeBookbindingHandoff, storeBookbindingHandoff } from "@/lib/bookbindingHandoff";
 import type { BookbindingCalculatorId } from "@/lib/bookbindingAnalytics";
 
@@ -199,9 +200,8 @@ const signatureFields = {
   waste: decimal("Waste percentage", 100, 0, true), pack: count("Sheets per paper pack", MAX_PACK_SIZE, 1, true),
   packPrice: decimal("Price per pack", MAX_MONEY_INPUT, 0, true), sheetPrice: decimal("Cost per sheet", MAX_MONEY_INPUT, 0, true),
 } as const;
-const money = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-function Schedule({ plan }: { plan: ReturnType<typeof planSignatures> }) {
+function Schedule({ plan }: { plan: ReturnType<typeof calculateSignatureSchedule> }) {
   const pageSize = 16;
   const [offset, setOffset] = useState(0);
   const end = Math.min(offset + pageSize, plan.signatures.length);
@@ -248,48 +248,70 @@ export function BookbindingSignatureCalculator() {
       setTransferred(true);
     }
   }, []);
+  const read = (key: keyof typeof signatureFields) => fieldValue(draft[key], signatureFields[key]);
   const output = tryPlan(() => {
-    const read = (key: keyof typeof signatureFields) => fieldValue(draft[key], signatureFields[key]);
     const options = {
       pages: read("pages")!, mode, preferredSheetsPerSignature: read("preferred")!,
-      minimumSheetsPerSignature: read("minimum"), maximumSheetsPerSignature: read("maximum"), copies: read("copies")!,
-      extraSheets: read("extra"), wastePercent: read("waste"), packSize: read("pack"), packPrice: read("packPrice"), sheetPrice: read("sheetPrice"),
+      minimumSheetsPerSignature: read("minimum"), maximumSheetsPerSignature: read("maximum"),
     };
-    const result = planSignatures(options);
-    const amount = (number: number) => currency.trim() ? `${currency.trim()} ${money.format(number)}` : money.format(number);
+    const result = calculateSignatureSchedule(options);
     const rows: ResultRow[] = [
       ["Padded publication pages per copy", whole(result.totalPageCapacity)],
       ["Signatures per copy", whole(result.signatureCount)],
       ["Folded sheets per copy", whole(result.totalFoldedSheets)],
       ["Added blank pages per copy", whole(result.blankPages)],
-      ["Required parent sheets for all copies", whole(result.requiredParentSheets)],
-      ["Extra sheets for the job", whole(result.extraSheets)],
-      ["Percentage waste allowance", whole(result.wasteAllowanceSheets)],
-      ["Total planned paper sheets", whole(result.plannedPaperSheets)],
+      ["Signature breakdown (count × sheets each)", result.signatureGroups.map(({ sheetsPerSignature, signatureCount }) =>
+        `${whole(signatureCount)} × ${whole(sheetsPerSignature)}`).join(" · ")],
     ];
-    if (result.packsRequired != null) rows.push(["Whole packs to buy", whole(result.packsRequired)]);
-    if (result.paperConsumedCost != null) rows.push(["Estimated cost of planned paper", amount(result.paperConsumedCost)]);
-    if (result.packsPurchasedCost != null) rows.push(["Estimated whole-pack purchase cost", amount(result.packsPurchasedCost)]);
     const inputs: ResultRow[] = [
       [source === "estimated" ? "Estimated publication pages" : "Known publication pages", whole(result.publicationPages)],
       ["Signature method", mode === "fixed" ? "Fixed size" : "Balanced sizes"],
       ["Preferred folded sheets per signature", whole(options.preferredSheetsPerSignature)],
       ["Minimum / maximum sheets", `${options.minimumSheetsPerSignature ?? 1} / ${options.maximumSheetsPerSignature ?? options.preferredSheetsPerSignature}`],
-      ["Copies", whole(result.copies)], ["Waste percentage", `${formatNumber(options.wastePercent ?? 0, 6)}%`],
     ];
-    if (options.packSize !== undefined) inputs.push(["Sheets per pack", whole(options.packSize)]);
-    if (options.packPrice !== undefined) inputs.push(["Price per pack", `${currency.trim()} ${formatNumber(options.packPrice, 6)}`.trim()]);
-    if (options.sheetPrice !== undefined) inputs.push(["Cost per sheet", `${currency.trim()} ${formatNumber(options.sheetPrice, 6)}`.trim()]);
     const notes = [
       "One parent sheet makes one folded sheet with four finished page positions. The schedule follows reading order.",
-      "Job-level extras and percentage waste are added once. The percentage applies to required sheets for all copies and rounds up.",
-      "Paper estimates include paper only. Planned-paper cost uses the sheet price when entered, or the pack price divided by its sheet count.",
     ];
     if (mode === "fixed") notes.unshift(`Every signature contains ${whole(options.preferredSheetsPerSignature)} folded sheets, including the padded final signature.`);
     else if (result.minimumConstraintExtraBlankPages > 0) notes.unshift(`The selected minimum adds ${whole(result.minimumConstraintExtraBlankPages)} blank page positions beyond normal four-page rounding.`);
-    return { result, plan: { rows, inputs, notes } satisfies PlanResult };
+    const budget = tryPlan(() => {
+      const selection = {
+        copies: read("copies")!, extraSheets: read("extra"), wastePercent: read("waste"), packSize: read("pack"),
+        packPrice: read("packPrice"), sheetPrice: read("sheetPrice"), currency,
+      };
+      const estimate = calculateSignatureBudget(result, selection);
+      const problem = Object.values(estimate.budgetErrors).find(Boolean);
+      if (problem) throw new RangeError(problem);
+      return { selection, estimate };
+    });
+    if (budget.value) {
+      const { selection, estimate } = budget.value;
+      const { label, minorUnits } = estimate.currency;
+      const money = new Intl.NumberFormat("en-US", { minimumFractionDigits: minorUnits, maximumFractionDigits: minorUnits });
+      const withCurrency = (value: string) => label ? `${label} ${value}` : value;
+      const quantities = [
+        ["Required parent sheets for all copies", estimate.requiredParentSheets],
+        ["Extra sheets for the job", estimate.extraSheets],
+        ["Percentage waste allowance", estimate.wasteAllowanceSheets],
+        ["Total planned paper sheets", estimate.plannedPaperSheets],
+        ["Whole packs to buy", estimate.packsRequired],
+      ] as const;
+      for (const [title, value] of quantities) if (value != null) rows.push([title, whole(value)]);
+      if (estimate.paperConsumedCost != null) rows.push(["Estimated cost of planned paper", withCurrency(money.format(estimate.paperConsumedCost))]);
+      if (estimate.packsPurchasedCost != null) rows.push(["Estimated whole-pack purchase cost", withCurrency(money.format(estimate.packsPurchasedCost))]);
+      inputs.push(["Copies", whole(selection.copies)], ["Waste percentage", `${draft.waste.trim() || "0"}%`]);
+      if (selection.packSize !== undefined) inputs.push(["Sheets per pack", whole(selection.packSize)]);
+      if (selection.packPrice !== undefined) inputs.push(["Price per pack", withCurrency(draft.packPrice.trim())]);
+      if (selection.sheetPrice !== undefined) inputs.push(["Cost per sheet", withCurrency(draft.sheetPrice.trim())]);
+      notes.push("Job-level extras and percentage waste are added once. The percentage applies to required sheets for all copies and rounds up.",
+        "Costs cover paper only. Planned-paper cost uses the entered sheet price or the cost per sheet derived from pack price.");
+      if (estimate.packPriceMissing) notes.push("Enter a pack price to estimate the cost of buying whole packs.");
+    } else {
+      notes.push("Paper budget omitted. Correct the budget inputs to include paper and cost totals.");
+    }
+    return { result, budgetError: budget.error, plan: { rows, inputs, notes } satisfies PlanResult };
   });
-  const begin = useCalculatorActivity("signature", Boolean(output.value));
+  const begin = useCalculatorActivity("signature", Boolean(output.value), transferred);
   function field(key: keyof typeof signatureFields, hint?: string) {
     return <NumberField key={key} options={signatureFields[key]} hint={hint} value={draft[key]} onChange={(value) => {
       begin(); setDraft((previous) => ({ ...previous, [key]: value }));
@@ -323,7 +345,9 @@ export function BookbindingSignatureCalculator() {
           <div className="grid content-start gap-1.5">
             <label htmlFor="bookbinding-currency" className="text-sm font-medium">Currency symbol or code</label>
             <input id="bookbinding-currency" className={controlClass} autoComplete="off"
-              maxLength={8} value={currency} onChange={(event) => { begin(); setCurrency(event.target.value); }} placeholder="Optional" />
+              aria-describedby="bookbinding-currency-hint" maxLength={8} value={currency}
+              onChange={(event) => { begin(); setCurrency(event.target.value); }} placeholder="Optional" />
+            <p id="bookbinding-currency-hint" className="text-sm text-muted-foreground">Recognized codes set the decimal places. Blank, custom, and unrecognized labels use two. Enter all prices in the same currency.</p>
           </div>
         </div>
       </Advanced>
@@ -333,8 +357,9 @@ export function BookbindingSignatureCalculator() {
     </>}>
       <Results path={signature.path} calculator="signature" title="Signature and paper plan" plan={output.value?.plan ?? null}
         error={draft.pages.trim() ? output.error : ""} placeholder="Enter a publication page count to plan signatures.">
+        {output.value?.budgetError && <p role="alert" className="text-sm text-red-300">Paper budget. {output.value.budgetError}</p>}
         {output.value && <NextCalculator path={spine.path} calculator="signature" onActivate={() => storeBookbindingHandoff({
-          destination: "spine", paddedPublicationPages: output.value!.result.totalPageCapacity,
+          destination: "spine", paddedPublicationPages: output.value!.result.totalPageCapacity, source,
         })}>Estimate the spine for {whole(output.value.result.totalPageCapacity)} padded pages</NextCalculator>}
       </Results>
     </CalculatorLayout>
@@ -397,10 +422,12 @@ export function BookSpineCalculator() {
   const [stackCount, setStackCount] = useState("100");
   const [lengths, setLengths] = useState(emptySpine);
   const [transferred, setTransferred] = useState(false);
+  const [pageSource, setPageSource] = useState<"estimated" | "known" | null>(null);
   useEffect(() => {
     const input = consumeBookbindingHandoff("spine");
     if (input?.destination === "spine") {
       setPageCount(String(input.paddedPublicationPages));
+      setPageSource(input.source);
       setTransferred(true);
     }
   }, []);
@@ -431,6 +458,7 @@ export function BookSpineCalculator() {
         ["Estimated uncompressed text block", lengthText(result.textBlockThicknessMm, unit)],
         ["Entered binding allowances", lengthText(result.allowanceMm, unit)],
         ["Physical leaves", whole(result.leafCount)],
+        ["Page count source", `${pageSource === "estimated" ? "Estimated" : pageSource === "known" ? "Known or typeset" : "Manual entry, source unspecified"}${transferred ? " · padded by the signature planner" : ""}`],
         [method === "stack" ? "Estimated caliper per leaf" : "Entered caliper per leaf", lengthText(result.caliperPerLeafMm, unit, 6)],
       ],
       notes: ["The leaf count rounds up from half the final page count. Any added blanks physically bound into the book belong in that count.",
@@ -438,7 +466,7 @@ export function BookSpineCalculator() {
     };
     return { result, plan };
   });
-  const begin = useCalculatorActivity("spine", Boolean(output.value));
+  const begin = useCalculatorActivity("spine", Boolean(output.value), transferred);
   function field(key: keyof typeof emptySpine, label: string, optional = false, hint?: string) {
     return <LengthField key={key} unit={unit} draft={lengths[key]} label={label} optional={optional} hint={hint}
       minimum={optional ? 0 : MIN_PAPER_CALIPER_MM} maximum={key === "caliper" ? MAX_PAPER_CALIPER_MM : MAX_SPINE_WIDTH_MM}
@@ -446,9 +474,17 @@ export function BookSpineCalculator() {
   }
   return <BookbindingPage route={spine} calculator="spine">
     <CalculatorLayout heading="Measure your paper" focusOnTransfer={transferred} editor={<>
-      <NumberField options={spinePages} value={pageCount} onChange={(value) => { begin(); setPageCount(value); setTransferred(false); }}
+      <NumberField options={spinePages} value={pageCount} onChange={(value) => {
+        begin(); setPageCount(value); setTransferred(false); setPageSource(null);
+      }}
         hint="Count all pages that will be bound, including signature padding." />
       {transferred && <p role="status" className="text-sm text-muted-foreground">Padded page count received from the signature planner.</p>}
+      <Choice label="Page count source" value={pageSource ?? "unspecified"} onChange={(value) => {
+        begin(); setTransferred(false); setPageSource(value === "known" || value === "estimated" ? value : null);
+      }}>
+        <option value="unspecified">Manual entry, source unspecified</option>
+        <option value="known">Known or typeset</option><option value="estimated">Estimated</option>
+      </Choice>
       <Choice label="Paper measurement method" value={method} onChange={(value) => { begin(); setMethod(value === "stack" ? "stack" : "caliper"); }}>
         <option value="caliper">Thickness per leaf (caliper)</option><option value="stack">Measure a stack of sheets</option>
       </Choice>
@@ -465,7 +501,7 @@ export function BookSpineCalculator() {
         </div>
       </Advanced>
       <Button type="button" variant="outline" className="min-h-11" onClick={() => {
-        begin(); setTransferred(false); setUnit("mm"); setStackCount("100");
+        begin(); setTransferred(false); setPageSource("known"); setUnit("mm"); setStackCount("100");
         setPageCount(method === "stack" ? "400" : "300");
         setLengths({ ...emptySpine, caliper: millimeters("0.10"), stack: millimeters(12) });
       }}>Load worked example</Button>
@@ -518,18 +554,15 @@ export function BookCoverSizeCalculator() {
     });
     const length = (number: number) => lengthText(number, unit);
     const size = (width: number, height: number) => `${formatNumber(convertLength(width, "mm", unit), 3)} × ${length(height)}`;
-    const fold = (offset: number) => lengthText(offset, unit, unit === "in" ? 5 : unit === "cm" ? 4 : 3);
-    const positions = (offset: number) => wrap.spineWidthMm > 0
-      ? wrap.foldPositionsMm.map((position) => fold(position - offset)).join(" and ")
-      : fold(wrap.foldPositionsMm[0] - offset);
+    const positions = (origin: "artwork" | "trim") => formatFoldOffsets(wrap, unit, origin);
     const rows: ResultRow[] = [
       ["Artwork including outer bleed", size(wrap.artworkWidthMm, wrap.artworkHeightMm)],
       ["Flat trim dimensions", size(wrap.flatTrimWidthMm, wrap.flatTrimHeightMm)],
       ["Back cover", size(wrap.backCover.widthMm, wrap.backCover.heightMm)],
       ["Front cover", size(wrap.frontCover.widthMm, wrap.frontCover.heightMm)],
       [transferred ? "Estimated spine width" : "Entered spine width", length(wrap.spineWidthMm)],
-      ["Fold offset from the artwork’s left edge", positions(0)],
-      ["Fold offset from the trim’s left edge", positions(wrap.bleedMm)],
+      ["Fold offset from the artwork’s left edge", positions("artwork")],
+      ["Fold offset from the trim’s left edge", positions("trim")],
     ];
     if (wrap.safeInsetMm > 0) rows.push(["Safe area on each cover face", size(wrap.safeArea.frontCover.widthMm, wrap.safeArea.frontCover.heightMm)]);
     const plan: PlanResult = {
@@ -546,7 +579,7 @@ export function BookCoverSizeCalculator() {
     };
     return { wrap, plan };
   });
-  const begin = useCalculatorActivity("cover", Boolean(output.value));
+  const begin = useCalculatorActivity("cover", Boolean(output.value), transferred);
   function field(key: keyof typeof wrapFields, hint?: string) {
     const { label, minimum, maximum } = wrapFields[key];
     return <LengthField key={key} label={label} unit={unit} draft={lengths[key]} optional={key === "safe"} hint={hint}

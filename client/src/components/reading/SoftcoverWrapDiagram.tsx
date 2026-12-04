@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { convertLength, type LengthUnit, type SoftcoverWrapGeometry } from "@/lib/bookbinding";
+import { formatFoldOffsets } from "@/lib/bookbindingFormatting";
 import { formatNumber } from "@/lib/readingCalculator";
 
 export function SoftcoverWrapDiagram({ wrap, unit }: { wrap: SoftcoverWrapGeometry; unit: LengthUnit }) {
@@ -16,6 +17,7 @@ export function SoftcoverWrapDiagram({ wrap, unit }: { wrap: SoftcoverWrapGeomet
   const centerY = trim.y + trim.height / 2;
   const width = measure(wrap.artworkWidthMm);
   const height = measure(wrap.artworkHeightMm);
+  const foldOffsets = formatFoldOffsets(wrap, unit);
   const safe = wrap.safeInsetMm > 0;
 
   return <figure className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-3 sm:p-5">
@@ -24,8 +26,7 @@ export function SoftcoverWrapDiagram({ wrap, unit }: { wrap: SoftcoverWrapGeomet
       <title id={`${id}-title`}>Softcover wrap diagram</title>
       <desc id={`${id}-description`}>
         Back cover, {hasSpine ? "spine, " : "single fold, "}and front cover from left to right. Artwork measures {width} by {height}.
-        Fold positions measured from the left edge of the artwork are {measure(wrap.foldPositionsMm[0])}
-        {hasSpine ? ` and ${measure(wrap.foldPositionsMm[1])}` : ""}.
+        Fold {hasSpine ? "positions" : "position"} measured from the left edge of the artwork: {foldOffsets}.
       </desc>
       <g aria-hidden="true">
         <rect {...outer} className="fill-primary/20 stroke-primary" strokeWidth="2" />

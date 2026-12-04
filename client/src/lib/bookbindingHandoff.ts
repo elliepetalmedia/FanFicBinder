@@ -2,9 +2,13 @@
  * A deliberately short-lived, single-use value transfer between calculator
  * routes in the current browser tab. Nothing is written to a URL or storage.
  */
+import {
+  MAX_PUBLICATION_PAGES,
+  MAX_SIGNATURE_PLANNING_PAGES,
+  MAX_SPINE_WIDTH_MM,
+} from "./bookbinding";
+
 export const BOOKBINDING_HANDOFF_MAX_AGE_MS = 5 * 60 * 1000;
-const MAX_PUBLICATION_PAGES = 10_000_000;
-const MAX_SPINE_WIDTH_MM = 2_000;
 
 export type BookbindingHandoff =
   | {
@@ -15,6 +19,7 @@ export type BookbindingHandoff =
   | {
       destination: "spine";
       paddedPublicationPages: number;
+      source: "estimated" | "known";
     }
   | {
       destination: "cover";
@@ -25,8 +30,8 @@ export type BookbindingHandoffDestination = BookbindingHandoff["destination"];
 
 let pendingHandoff: { value: BookbindingHandoff; expiresAt: number } | null = null;
 
-function isValidPageCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= MAX_PUBLICATION_PAGES;
+function isValidPageCount(value: unknown, maximum: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= maximum;
 }
 
 function isValidHandoff(value: unknown): value is BookbindingHandoff {
@@ -36,12 +41,13 @@ function isValidHandoff(value: unknown): value is BookbindingHandoff {
   if (handoff.destination === "signature") {
     return keys.length === 3 &&
       keys[0] === "destination" && keys[1] === "publicationPages" && keys[2] === "source" &&
-      isValidPageCount(handoff.publicationPages) &&
+      isValidPageCount(handoff.publicationPages, MAX_SIGNATURE_PLANNING_PAGES) &&
       (handoff.source === "estimated" || handoff.source === "known");
   }
   if (handoff.destination === "spine") {
-    return keys.length === 2 && keys[0] === "destination" && keys[1] === "paddedPublicationPages" &&
-      isValidPageCount(handoff.paddedPublicationPages);
+    return keys.length === 3 && keys[0] === "destination" && keys[1] === "paddedPublicationPages" && keys[2] === "source" &&
+      isValidPageCount(handoff.paddedPublicationPages, MAX_PUBLICATION_PAGES) &&
+      (handoff.source === "estimated" || handoff.source === "known");
   }
   if (handoff.destination === "cover") {
     return keys.length === 2 && keys[0] === "destination" && keys[1] === "spineWidthMm" &&
@@ -61,7 +67,11 @@ export function storeBookbindingHandoff(
   const validated: BookbindingHandoff = value.destination === "signature"
     ? { destination: value.destination, publicationPages: value.publicationPages, source: value.source }
     : value.destination === "spine"
-      ? { destination: value.destination, paddedPublicationPages: value.paddedPublicationPages }
+      ? {
+          destination: value.destination,
+          paddedPublicationPages: value.paddedPublicationPages,
+          source: value.source,
+        }
       : { destination: value.destination, spineWidthMm: value.spineWidthMm };
   pendingHandoff = { value: validated, expiresAt: now + BOOKBINDING_HANDOFF_MAX_AGE_MS };
   return true;
