@@ -17,6 +17,7 @@ import { runEpubSessionTests } from "./epubSession.test";
 import { runEpubContentTests } from "./epubContent.test";
 import { runEpubPackageTests } from "./epubPackage.test";
 import { runEpubMetadataValidationTests } from "./epubMetadata.test";
+import { COVER_TEMPLATES } from "../client/src/lib/coverStudioTemplates";
 
 import { countWords, escapeXml, plainTextToChapterContent } from "../client/src/lib/chapter";
 import { CONVERTER_HANDOFF_MAX_AGE_MS, CONVERTER_HANDOFF_STORAGE_KEY, CONVERTER_PATH, consumeConverterHandoff, storeConverterHandoff } from "../client/src/lib/converterHandoff";
@@ -972,6 +973,7 @@ function testCanonicalPublicUrls() {
     ["/tools/epub-inspector", "https://fanficbinder.com/tools/epub-inspector/"],
     ["/tools/epub-metadata-editor", "https://fanficbinder.com/tools/epub-metadata-editor/"],
     ["/tools/epub-cover-changer", "https://fanficbinder.com/tools/epub-cover-changer/"],
+    ["/tools/cover-studio", "https://fanficbinder.com/tools/cover-studio/"],
   ]) {
     assert.equal(getCanonicalPageUrl(input), expected);
     const pathname = new URL(expected).pathname;
@@ -1088,10 +1090,10 @@ function testToolsFoundation() {
     assert.ok(tool.name.trim() && tool.description.trim() && tool.category.trim());
     assert.ok(["book-open", "calculator", "sparkles"].includes(tool.icon));
   }
-  assert.deepEqual(ids, ["converter", "reading-calculator", "fanfiction-wrapped", "fanfiction-recommendation-card", "epub-inspector", "epub-metadata-editor", "epub-cover-changer"], "Advertise only published tools");
+  assert.deepEqual(ids, ["converter", "reading-calculator", "fanfiction-wrapped", "fanfiction-recommendation-card", "epub-inspector", "epub-metadata-editor", "epub-cover-changer", "cover-studio"], "Advertise only published tools");
   assert.equal(tools[0].href, "/");
   assert.match(tools[0].name, /EPUB and Reader Mode/);
-  assert.deepEqual(featuredAdditionalTools.map((tool) => tool.id), ["reading-calculator", "fanfiction-wrapped", "fanfiction-recommendation-card", "epub-inspector", "epub-metadata-editor", "epub-cover-changer"]);
+  assert.deepEqual(featuredAdditionalTools.map((tool) => tool.id), ["reading-calculator", "fanfiction-wrapped", "fanfiction-recommendation-card", "epub-inspector", "epub-metadata-editor", "epub-cover-changer", "cover-studio"]);
 
   for (const file of ["client/src/App.tsx", "client/src/PrerenderApp.tsx"]) {
     const source = fs.readFileSync(path.join(repoRoot, file), "utf8");
@@ -1105,6 +1107,7 @@ function testToolsFoundation() {
   assert.match(html, /<!--\$-->/, "Prerender must include App's Suspense hydration boundary");
   const main = fs.readFileSync(path.join(repoRoot, "client/src/main.tsx"), "utf8");
   assert.match(main, /case "\/tools":\s+await import\("@\/pages\/tools"\)/);
+  assert.match(main, /case "\/tools\/cover-studio":\s+await import\("@\/pages\/cover-studio"\)/);
   assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
   assert.match(html, /aria-current="page"[^>]*>Tools<\/a>/);
   assert.match(html, /EPUB Tools/);
@@ -1315,6 +1318,32 @@ function testEpubCoverChangerPrerender() {
   }
 }
 
+function testCoverStudioPrerender() {
+  const route = seoRoutes.coverStudio;
+  const html = readRouteHtml(route.path);
+  const url = getCanonicalUrl(route);
+  assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
+  assert.ok(html.includes(`rel="canonical" href="${url}"`));
+  assert.ok(html.includes(`property="og:url" content="${url}"`));
+  assert.ok(html.includes(`property="og:description" content="${route.description}"`));
+  assert.ok(getSeoJsonLd(route).some((item) => item["@type"] === "WebApplication" && item.url === url));
+  assert.match(html, /independent of Archive of Our Own/);
+  assert.match(html, /Every example uses fictional book details/);
+  for (const template of COVER_TEMPLATES) {
+    const image = `/cover-studio/${template.id}.webp`;
+    assert.ok(html.includes(`src="${image}"`));
+    const bytes = fs.readFileSync(path.join(repoRoot, "dist/public", image));
+    assert.equal(bytes.toString("ascii", 0, 4), "RIFF");
+    assert.equal(bytes.toString("ascii", 8, 12), "WEBP");
+  }
+  for (const page of ["/", "/tools", "/tools/epub-cover-changer"]) {
+    assert.ok(readRouteHtml(page).includes(`href="${route.path}/"`));
+  }
+  for (const file of ["sitemap.xml", "llms.txt", "llms-full.txt"]) {
+    assert.ok(fs.readFileSync(path.join(repoRoot, "dist/public", file), "utf8").includes(url));
+  }
+}
+
 function testCrawlerArtifacts() {
   const robots = fs.readFileSync(path.join(repoRoot, "dist/public/robots.txt"), "utf8");
   const llms = fs.readFileSync(path.join(repoRoot, "dist/public/llms.txt"), "utf8");
@@ -1374,5 +1403,6 @@ testRecommendationPrerender();
 testEpubInspectorPrerender();
 testEpubMetadataEditorPrerender();
 testEpubCoverChangerPrerender();
+testCoverStudioPrerender();
 
 console.log("Targeted tests passed.");

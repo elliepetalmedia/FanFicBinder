@@ -210,6 +210,35 @@ Selected files and generated output stay in memory on the device. The five analy
 
 Run the focused checks with `node --import tsx --test tests/coverImage.test.ts tests/epubCover.test.ts tests/epubMetadataArchive.test.ts`. The cover mutation tests use the same development jsdom setup as the metadata editor tests.
 
+## Fanfiction & Ebook Cover Studio
+
+`/tools/cover-studio/` offers 12 original Canvas templates across six design
+families. Users can make a cover with just a title, optionally add artwork, and
+keep their design settings while changing a series title or volume. The editor
+keeps drafts in memory for the current session.
+
+`coverStudioTemplates.ts` defines palettes, typography, and reserved regions.
+`coverStudioArt.ts` draws the original ornaments. The same renderer lays out
+preview and export on an 800 × 1200 coordinate grid with system font fallbacks.
+It measures complete lines and reports when text will not fit. Each printable
+field allows up to 400 UTF-16 code units, subject to the template's layout.
+The prerendered gallery uses small WebP images of the fictional template samples.
+These samples come from the studio renderer and use local system fonts.
+
+Exports use an opaque background and are available as PNG or JPEG at 800 × 1200,
+1200 × 1800, and 1600 × 2400. The JPEG quality is 0.9. The largest RGBA canvas
+uses about 14.7 MiB, and encoded exports are capped at 8 MiB. The shared Cover
+Changer decoder accepts static JPEG and PNG artwork within 8 MiB, 4,096 pixels
+per side, 8 million pixels, and 32 MiB of decoded RGBA. Encoding uses freshly
+drawn pixels and validates actual output bytes and dimensions.
+
+Studio exports pass their exact image bytes into the existing optional EPUB
+review and mutation flow. An unsupported EPUB leaves the image download available.
+Editor data stays local and analytics use fixed events and the canonical route.
+
+Run studio-specific checks with `node --import tsx --test tests/coverStudio.test.ts`.
+`npm run verify` also checks the prerendered gallery and discovery files.
+
 ## Tech Stack
 
 - Frontend: React, TypeScript, Tailwind CSS

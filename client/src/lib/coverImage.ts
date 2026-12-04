@@ -458,7 +458,7 @@ function outputHasSignature(bytes: Uint8Array, format: CoverImageFormat): boolea
     bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
 }
 
-function encodeCanvas(canvas: HTMLCanvasElement, settings: Readonly<CoverRenderSettings>, signal?: AbortSignal): Promise<Blob> {
+function encodeCanvas(canvas: HTMLCanvasElement, settings: Pick<CoverRenderSettings, "format" | "quality">, signal?: AbortSignal): Promise<Blob> {
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (callback: () => void) => {
@@ -484,6 +484,34 @@ function encodeCanvas(canvas: HTMLCanvasElement, settings: Readonly<CoverRenderS
       finish(() => reject(new CoverImageError("encoding-failed")));
     }
   });
+}
+
+/** Encodes a finished cover canvas and checks the actual raster header against the requested output. */
+export async function encodeCoverCanvas(
+  canvas: HTMLCanvasElement,
+  settings: Pick<CoverRenderSettings, "format" | "quality" | "width" | "height">,
+  signal?: AbortSignal,
+): Promise<PreparedCoverImage> {
+  abortIfNeeded(signal);
+  if (canvas.width !== settings.width || canvas.height !== settings.height ||
+      settings.width < 1 || settings.height < 1 ||
+      Math.max(settings.width, settings.height) > COVER_IMAGE_LIMITS.maxOutputDimension ||
+      settings.width * settings.height > COVER_IMAGE_LIMITS.maxOutputPixels) {
+    throw new CoverImageError("invalid-settings");
+  }
+  const blob = await encodeCanvas(canvas, settings, signal);
+  abortIfNeeded(signal);
+  if (blob.size > COVER_IMAGE_LIMITS.maxOutputBytes) throw new CoverImageError("output-limit");
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  abortIfNeeded(signal);
+  if (blob.type !== settings.format || !outputHasSignature(bytes, settings.format)) {
+    throw new CoverImageError("encoding-failed");
+  }
+  const header = safeHeader(bytes);
+  if (header.format !== settings.format || header.width !== settings.width || header.height !== settings.height) {
+    throw new CoverImageError("encoding-failed");
+  }
+  return Object.freeze({ blob, width: header.width, height: header.height, format: header.format, bytes: blob.size });
 }
 
 /** Applies the preview geometry, then exports a metadata-stripped JPEG or PNG. */
@@ -520,20 +548,7 @@ export async function renderCoverImage(
       const y = (bitmap.height - visible.height) * settings.cropY;
       context.drawImage(bitmap, x, y, visible.width, visible.height, 0, 0, settings.width, settings.height);
     }
-    abortIfNeeded(options.signal);
-    const blob = await encodeCanvas(canvas, settings, options.signal);
-    abortIfNeeded(options.signal);
-    if (blob.size > COVER_IMAGE_LIMITS.maxOutputBytes) throw new CoverImageError("output-limit");
-    if (blob.type !== settings.format || !outputHasSignature(new Uint8Array(await blob.slice(0, 8).arrayBuffer()), settings.format)) {
-      throw new CoverImageError("encoding-failed");
-    }
-    abortIfNeeded(options.signal);
-    const header = safeHeader(new Uint8Array(await blob.arrayBuffer()));
-    if (header.format !== settings.format || header.width !== settings.width || header.height !== settings.height) {
-      throw new CoverImageError("encoding-failed");
-    }
-    abortIfNeeded(options.signal);
-    return Object.freeze({ blob, width: header.width, height: header.height, format: header.format, bytes: blob.size });
+    return await encodeCoverCanvas(canvas, settings, options.signal);
   } finally {
     canvas.width = 0;
     canvas.height = 0;

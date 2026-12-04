@@ -74,6 +74,15 @@ export const tools: readonly Tool[] = [
     icon: "book-open",
     featured: true,
   },
+  {
+    id: "cover-studio",
+    name: "Fanfiction & Ebook Cover Studio",
+    description: "Design original book covers with customizable templates and download PNG or JPEG artwork, entirely in your browser.",
+    href: getCanonicalPath("/tools/cover-studio"),
+    category: "Design Tools",
+    icon: "sparkles",
+    featured: true,
+  },
 ];
 
 export const featuredAdditionalTools = tools.filter((tool) => tool.featured && tool.href !== "/");

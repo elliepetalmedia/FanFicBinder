@@ -14,6 +14,7 @@ import RecommendationCard from "@/pages/fanfiction-recommendation-card";
 import EpubInspector from "@/pages/epub-inspector";
 import EpubMetadataEditor from "@/pages/epub-metadata-editor";
 import EpubCoverChanger from "@/pages/epub-cover-changer";
+import CoverStudio from "@/pages/cover-studio";
 import WebFictionToEpubGuide from "@/pages/guides/web-fiction-to-epub";
 import FanfictionToEpubGuide from "@/pages/guides/fanfiction-to-epub";
 import WebSerialToEpubGuide from "@/pages/guides/web-serial-to-epub";
@@ -48,6 +49,7 @@ export function PrerenderApp({ path }: { path: string }) {
             <Route path="/tools/epub-inspector" component={EpubInspector} />
             <Route path="/tools/epub-metadata-editor" component={EpubMetadataEditor} />
             <Route path="/tools/epub-cover-changer" component={EpubCoverChanger} />
+            <Route path="/tools/cover-studio" component={CoverStudio} />
             <Route path="/guides/web-fiction-to-epub" component={WebFictionToEpubGuide} />
             <Route path="/guides/fanfiction-to-epub" component={FanfictionToEpubGuide} />
             <Route path="/guides/web-serial-to-epub" component={WebSerialToEpubGuide} />

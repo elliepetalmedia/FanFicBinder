@@ -16,6 +16,7 @@ const RecommendationCard = lazy(() => import("@/pages/fanfiction-recommendation-
 const EpubInspector = lazy(() => import("@/pages/epub-inspector"));
 const EpubMetadataEditor = lazy(() => import("@/pages/epub-metadata-editor"));
 const EpubCoverChanger = lazy(() => import("@/pages/epub-cover-changer"));
+const CoverStudio = lazy(() => import("@/pages/cover-studio"));
 const WebFictionToEpubGuide = lazy(() => import("@/pages/guides/web-fiction-to-epub"));
 const FanfictionToEpubGuide = lazy(() => import("@/pages/guides/fanfiction-to-epub"));
 const WebSerialToEpubGuide = lazy(() => import("@/pages/guides/web-serial-to-epub"));
@@ -54,6 +55,7 @@ function Router() {
       <Route path="/tools/epub-inspector" component={EpubInspector} />
       <Route path="/tools/epub-metadata-editor" component={EpubMetadataEditor} />
       <Route path="/tools/epub-cover-changer" component={EpubCoverChanger} />
+      <Route path="/tools/cover-studio" component={CoverStudio} />
       <Route path="/guides/web-fiction-to-epub" component={WebFictionToEpubGuide} />
       <Route path="/guides/fanfiction-to-epub" component={FanfictionToEpubGuide} />
       <Route path="/guides/web-serial-to-epub" component={WebSerialToEpubGuide} />

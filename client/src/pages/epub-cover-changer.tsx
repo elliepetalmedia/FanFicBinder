@@ -9,7 +9,7 @@ import { seoRoutes } from "@/lib/seo";
 import { tools } from "@/lib/tools";
 
 const route = seoRoutes.epubCoverChanger;
-const related = tools.filter(({ href }) => href === getCanonicalPath(seoRoutes.epubInspector.path) || href === getCanonicalPath(seoRoutes.epubMetadataEditor.path));
+const related = tools.filter(({ href }) => href === getCanonicalPath(seoRoutes.epubInspector.path) || href === getCanonicalPath(seoRoutes.epubMetadataEditor.path) || href === getCanonicalPath(seoRoutes.coverStudio.path));
 
 export default function EpubCoverChanger() {
   useSEO(route);
@@ -74,7 +74,7 @@ export default function EpubCoverChanger() {
         </PublicSection>
 
         <PublicSection title="Related ebook tools">
-          <p className="mb-4">Create a new ebook with the <Link className="font-medium text-primary underline underline-offset-4" href="/">FanFicBinder EPUB converter</Link>.</p>
+          <p className="mb-4">Need a custom cover? <Link className="font-medium text-primary underline underline-offset-4" href={getCanonicalPath(seoRoutes.coverStudio.path)}>Design one with Cover Studio</Link>. Create a new ebook with the <Link className="font-medium text-primary underline underline-offset-4" href="/">FanFicBinder EPUB converter</Link>.</p>
           <ToolLinks tools={related} />
         </PublicSection>
       </div>

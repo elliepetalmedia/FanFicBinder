@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "rea
 import { Download, FileArchive, ImagePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { trackEpubCoverEvent } from "@/lib/epubCoverAnalytics";
+import { trackCoverStudioEvent } from "@/lib/coverStudioAnalytics";
+import { trackEpubCoverEvent, type EpubCoverEvent } from "@/lib/epubCoverAnalytics";
 import type { CoverSettingsOptions, DecodedCoverImage, PreparedCoverImage } from "@/lib/coverImage";
 import type { CoverBook, CoverBookReview } from "@/lib/epubCoverSession";
 
@@ -51,9 +52,15 @@ function metrics(width?: number, height?: number, format?: string, bytes?: numbe
     .filter(Boolean).join(" · ");
 }
 
-export function EpubCoverForm() {
+interface EpubCoverFormProps {
+  initialImage?: File;
+  analyticsContext?: "cover-studio";
+}
+
+export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormProps = {}) {
   const [book, setBook] = useState<CoverBook>();
   const [image, setImage] = useState<DecodedCoverImage>();
+  const [approvedOutput, setApprovedOutput] = useState<PreparedCoverImage>();
   const [settings, setSettings] = useState(defaultSettings);
   const [preview, setPreview] = useState<{ image: DecodedCoverImage; settings: CoverSettingsOptions; output: PreparedCoverImage }>();
   const [libraryOnly, setLibraryOnly] = useState(false);
@@ -66,6 +73,7 @@ export function EpubCoverForm() {
   const [dragTarget, setDragTarget] = useState<"book" | "image">();
   const request = useRef<AbortController | undefined>(undefined);
   const bitmap = useRef<DecodedCoverImage | undefined>(undefined);
+  const appliedInitialImage = useRef<{ book: CoverBook; file: File } | undefined>(undefined);
   const renderQueue = useRef(Promise.resolve());
   const bookControl = useRef<HTMLInputElement>(null);
   const imageControl = useRef<HTMLInputElement>(null);
@@ -74,7 +82,7 @@ export function EpubCoverForm() {
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const errorNotice = useRef<HTMLParagraphElement>(null);
   const downloadUrl = useRef<{ url: string; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);
-  const output = image && preview?.image === image && preview.settings === settings ? preview.output : undefined;
+  const output = approvedOutput ?? (image && preview?.image === image && preview.settings === settings ? preview.output : undefined);
   const editingLocked = busy === "review" || busy === "export";
 
   function releaseDownload() {
@@ -82,6 +90,18 @@ export function EpubCoverForm() {
     clearTimeout(downloadUrl.current.timer);
     URL.revokeObjectURL(downloadUrl.current.url);
     downloadUrl.current = undefined;
+  }
+
+  function track(event: EpubCoverEvent) {
+    if (!analyticsContext) {
+      trackEpubCoverEvent(event);
+    } else if (event === "epub_cover_export_generated") {
+      trackCoverStudioEvent("cover_studio_epub_export_generated");
+    } else if (event === "epub_cover_download_requested") {
+      trackCoverStudioEvent("cover_studio_epub_download_requested");
+    } else if (event === "epub_cover_export_failed") {
+      trackCoverStudioEvent("cover_studio_export_failed");
+    }
   }
 
   useEffect(() => () => {
@@ -94,7 +114,7 @@ export function EpubCoverForm() {
   useEffect(() => { if (error) errorNotice.current?.focus(); }, [error]);
 
   useEffect(() => {
-    if (!image || !book) return;
+    if (!image || !book || approvedOutput) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       renderQueue.current = renderQueue.current.then(async () => {
@@ -117,7 +137,7 @@ export function EpubCoverForm() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [book, image, settings]);
+  }, [approvedOutput, book, image, settings]);
 
   function discardExport() {
     setReview(undefined);
@@ -129,6 +149,7 @@ export function EpubCoverForm() {
     bitmap.current?.close();
     bitmap.current = undefined;
     setImage(undefined);
+    setApprovedOutput(undefined);
     setSettings(defaultSettings);
     setPreview(undefined);
     setPreviewError("");
@@ -153,7 +174,7 @@ export function EpubCoverForm() {
     request.current = controller;
     setBusy("book");
     setStatus("Inspecting the EPUB cover…");
-    trackEpubCoverEvent("epub_cover_changer_started");
+    track("epub_cover_changer_started");
     try {
       const { openCoverBook } = await import("@/lib/epubCoverSession");
       const opened = await openCoverBook(file, controller.signal);
@@ -172,7 +193,7 @@ export function EpubCoverForm() {
     }
   }
 
-  async function chooseImage(file: File) {
+  async function chooseImage(file: File, preserveBytes = false) {
     if (!book?.discovery.supported || request.current) return;
     resetPicture();
     const controller = new AbortController();
@@ -188,10 +209,15 @@ export function EpubCoverForm() {
         decoded.close();
         return;
       }
-      bitmap.current = decoded;
-      setImage(decoded);
-      setStatus("Replacement image ready to adjust.");
-      trackEpubCoverEvent("epub_cover_image_selected");
+      if (preserveBytes) {
+        setApprovedOutput(Object.freeze({ blob: file, width: decoded.width, height: decoded.height, format: decoded.format, bytes: file.size }));
+        decoded.close();
+      } else {
+        bitmap.current = decoded;
+        setImage(decoded);
+      }
+      setStatus(preserveBytes ? "Studio cover ready for review." : "Replacement image ready to adjust.");
+      if (!preserveBytes) track("epub_cover_image_selected");
     } catch (problem) {
       if (request.current !== controller || controller.signal.aborted) return;
       setStatus("");
@@ -203,6 +229,13 @@ export function EpubCoverForm() {
       }
     }
   }
+
+  useEffect(() => {
+    if (!initialImage || !book?.discovery.supported || busy || request.current) return;
+    if (appliedInitialImage.current?.book === book && appliedInitialImage.current.file === initialImage) return;
+    appliedInitialImage.current = { book, file: initialImage };
+    void chooseImage(initialImage, true);
+  }, [initialImage, book, busy]);
 
   function acceptFiles(files: FileList | null, target: "book" | "image") {
     if (!files?.length || editingLocked || (target === "image" && busy)) return;
@@ -234,6 +267,7 @@ export function EpubCoverForm() {
   }
 
   function update<K extends keyof CoverSettingsOptions>(key: K, value: CoverSettingsOptions[K]) {
+    setApprovedOutput(undefined);
     discardExport();
     setError("");
     setStatus("");
@@ -276,12 +310,12 @@ export function EpubCoverForm() {
       if (request.current !== controller || controller.signal.aborted) return;
       setGenerated({ blob, filename: coverDownloadName(book.file.name) });
       setStatus("Verified EPUB ready to download.");
-      trackEpubCoverEvent("epub_cover_export_generated");
+      track("epub_cover_export_generated");
     } catch (problem) {
       if (request.current !== controller || controller.signal.aborted) return;
       setStatus("");
       setError(localError(problem, "Unable to produce a verified EPUB with this cover."));
-      trackEpubCoverEvent("epub_cover_export_failed");
+      track("epub_cover_export_failed");
     } finally {
       if (request.current === controller) {
         request.current = undefined;
@@ -309,7 +343,7 @@ export function EpubCoverForm() {
       link.download = generated.filename;
       link.click();
       setStatus("Download requested. Check your browser’s downloads.");
-      trackEpubCoverEvent("epub_cover_download_requested");
+      track("epub_cover_download_requested");
     } catch {
       releaseDownload();
       setError("The browser could not start the download. Try again.");
@@ -339,7 +373,7 @@ export function EpubCoverForm() {
       {!book.discovery.supported && <ul className="list-disc space-y-1 rounded-lg border border-border bg-background p-3 ps-7 text-sm text-muted-foreground">
         {book.discovery.reasons.map((reason) => <li key={reason}>{reason}</li>)}
       </ul>}
-      {book.discovery.supported && <div {...dropHandlers("image")} className={`space-y-3 rounded-lg border border-dashed p-4 ${dragTarget === "image" ? "border-primary bg-primary/10" : "border-border bg-background/60"}`}>
+      {book.discovery.supported && !initialImage && <div {...dropHandlers("image")} className={`space-y-3 rounded-lg border border-dashed p-4 ${dragTarget === "image" ? "border-primary bg-primary/10" : "border-border bg-background/60"}`}>
         <input ref={imageControl} id="cover-image-file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden disabled={Boolean(busy)}
           onChange={(event) => { acceptFiles(event.currentTarget.files, "image"); event.currentTarget.value = ""; }} />
         <div className="flex flex-wrap gap-2">
@@ -357,13 +391,14 @@ export function EpubCoverForm() {
             {book.original.aspect ? ` · ${book.original.aspect.toFixed(2)}:1` : ""}</p>}
         </CoverPanel>
         <CoverPanel title="Replacement preview" blob={output?.blob} busy={Boolean(image && !output && !previewError)}
-          empty={image ? previewError || "Preparing preview…" : "Choose an image to preview the new cover."}>
-          {output && <p className="text-sm text-muted-foreground">{metrics(output.width, output.height, output.format, output.blob.size)} · {settings.fit === "fill" ? "Fill" : "Fit"}
-            {settings.format === "image/png" && settings.background === null ? " · Transparent background" : ""}</p>}
+          empty={initialImage ? "The studio cover will appear here after it is checked." : image ? previewError || "Preparing preview…" : "Choose an image to preview the new cover."}>
+          {output && <p className="text-sm text-muted-foreground">{metrics(output.width, output.height, output.format, output.blob.size)}
+            {!initialImage && ` · ${settings.fit === "fill" ? "Fill" : "Fit"}`}
+            {!initialImage && settings.format === "image/png" && settings.background === null ? " · Transparent background" : ""}</p>}
         </CoverPanel>
       </div>
 
-      {image && <fieldset className="min-w-0 space-y-4" disabled={Boolean(busy)}>
+      {image && !initialImage && <fieldset className="min-w-0 space-y-4" disabled={Boolean(busy)}>
         <legend className="font-semibold">Adjust the replacement cover</legend>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1">
@@ -409,13 +444,15 @@ export function EpubCoverForm() {
             {settings.allowUpscaling && <p className="text-sm text-muted-foreground">Enlarging increases pixel dimensions. Fine details may still look soft.</p>}
           </div>
         </div>
+      </fieldset>}
+      {(image || approvedOutput) && <fieldset className="min-w-0 space-y-3" disabled={Boolean(busy)} aria-label="Review options">
         {book.requiresLibraryOnly && <label className="flex items-start gap-2 rounded-lg border border-border bg-background p-3 text-sm">
           <input className="mt-1 size-4 shrink-0 accent-primary" type="checkbox" checked={libraryOnly} onChange={(event) => { discardExport(); setLibraryOnly(event.target.checked); }} />
           <span>Change the embedded cover only. The existing interior cover can still appear when reading the book.</span>
         </label>}
         <div className="flex flex-wrap gap-2">
           <Button type="button" className="min-h-11" disabled={!output || Boolean(review) || (book.requiresLibraryOnly && !libraryOnly)} onClick={() => void reviewChange()}>Review cover change</Button>
-          <Button type="button" variant="outline" className="min-h-11" onClick={() => { discardExport(); setSettings({ ...defaultSettings }); setPreview(undefined); setError(""); setPreviewError(""); setStatus("Image adjustments reset."); }}>Reset adjustments</Button>
+          {!initialImage && <Button type="button" variant="outline" className="min-h-11" onClick={() => { discardExport(); setSettings({ ...defaultSettings }); setPreview(undefined); setError(""); setPreviewError(""); setStatus("Image adjustments reset."); }}>Reset adjustments</Button>}
         </div>
       </fieldset>}
       {image && !review && notice}

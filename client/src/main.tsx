@@ -17,6 +17,9 @@ async function preloadCurrentRoute(pathname: string) {
     case "/tools/epub-cover-changer":
       await import("@/pages/epub-cover-changer");
       break;
+    case "/tools/cover-studio":
+      await import("@/pages/cover-studio");
+      break;
     case "/tools/fanfiction-recommendation-card":
       await import("@/pages/fanfiction-recommendation-card");
       break;
