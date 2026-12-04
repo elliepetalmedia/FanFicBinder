@@ -57,10 +57,14 @@ interface EpubCoverFormProps {
   analyticsContext?: "cover-studio";
 }
 
+type StudioImageValidation = { file: File } & (
+  { status: "validating" | "failed" } | { status: "ready"; output: PreparedCoverImage }
+);
+
 export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormProps = {}) {
   const [book, setBook] = useState<CoverBook>();
   const [image, setImage] = useState<DecodedCoverImage>();
-  const [approvedOutput, setApprovedOutput] = useState<PreparedCoverImage>();
+  const [studioImage, setStudioImage] = useState<StudioImageValidation>();
   const [settings, setSettings] = useState(defaultSettings);
   const [preview, setPreview] = useState<{ image: DecodedCoverImage; settings: CoverSettingsOptions; output: PreparedCoverImage }>();
   const [libraryOnly, setLibraryOnly] = useState(false);
@@ -73,7 +77,6 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   const [dragTarget, setDragTarget] = useState<"book" | "image">();
   const request = useRef<AbortController | undefined>(undefined);
   const bitmap = useRef<DecodedCoverImage | undefined>(undefined);
-  const appliedInitialImage = useRef<{ book: CoverBook; file: File } | undefined>(undefined);
   const renderQueue = useRef(Promise.resolve());
   const bookControl = useRef<HTMLInputElement>(null);
   const imageControl = useRef<HTMLInputElement>(null);
@@ -82,8 +85,11 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const errorNotice = useRef<HTMLParagraphElement>(null);
   const downloadUrl = useRef<{ url: string; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);
+  const studioValidation = initialImage && studioImage?.file === initialImage ? studioImage : undefined;
+  const approvedOutput = studioValidation?.status === "ready" ? studioValidation.output : undefined;
   const output = approvedOutput ?? (image && preview?.image === image && preview.settings === settings ? preview.output : undefined);
   const editingLocked = busy === "review" || busy === "export";
+  const archiveLocked = busy === "export";
 
   function releaseDownload() {
     if (!downloadUrl.current) return;
@@ -106,7 +112,9 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
 
   useEffect(() => () => {
     request.current?.abort();
+    request.current = undefined;
     bitmap.current?.close();
+    bitmap.current = undefined;
     releaseDownload();
   }, []);
   useEffect(() => { if (book) workHeading.current?.focus(); }, [book]);
@@ -149,7 +157,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
     bitmap.current?.close();
     bitmap.current = undefined;
     setImage(undefined);
-    setApprovedOutput(undefined);
+    setStudioImage(undefined);
     setSettings(defaultSettings);
     setPreview(undefined);
     setPreviewError("");
@@ -198,6 +206,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
     resetPicture();
     const controller = new AbortController();
     request.current = controller;
+    if (preserveBytes) setStudioImage({ file, status: "validating" });
     setBusy("image");
     setStatus("Checking and decoding the replacement image…");
     setError("");
@@ -210,8 +219,9 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
         return;
       }
       if (preserveBytes) {
-        setApprovedOutput(Object.freeze({ blob: file, width: decoded.width, height: decoded.height, format: decoded.format, bytes: file.size }));
+        const output = Object.freeze({ blob: file, width: decoded.width, height: decoded.height, format: decoded.format, bytes: file.size });
         decoded.close();
+        setStudioImage({ file, status: "ready", output });
       } else {
         bitmap.current = decoded;
         setImage(decoded);
@@ -220,6 +230,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
       if (!preserveBytes) track("epub_cover_image_selected");
     } catch (problem) {
       if (request.current !== controller || controller.signal.aborted) return;
+      if (preserveBytes) setStudioImage({ file, status: "failed" });
       setStatus("");
       setError(localError(problem, "Choose a supported, non-animated JPEG or PNG image."));
     } finally {
@@ -232,13 +243,12 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
 
   useEffect(() => {
     if (!initialImage || !book?.discovery.supported || busy || request.current) return;
-    if (appliedInitialImage.current?.book === book && appliedInitialImage.current.file === initialImage) return;
-    appliedInitialImage.current = { book, file: initialImage };
+    if (studioValidation) return;
     void chooseImage(initialImage, true);
-  }, [initialImage, book, busy]);
+  }, [initialImage, book, busy, studioValidation]);
 
   function acceptFiles(files: FileList | null, target: "book" | "image") {
-    if (!files?.length || editingLocked || (target === "image" && busy)) return;
+    if (!files?.length || archiveLocked || (target === "image" && busy)) return;
     if (files.length !== 1) {
       setError(target === "book" ? "Choose one EPUB at a time." : "Choose one replacement image at a time.");
       return;
@@ -252,7 +262,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
       onDragOver(event: DragEvent<HTMLDivElement>) {
         if (event.dataTransfer.types.includes("Files")) {
           event.preventDefault();
-          if (!editingLocked) setDragTarget(target);
+          if (!(target === "book" ? archiveLocked : editingLocked || Boolean(busy))) setDragTarget(target);
         }
       },
       onDragLeave(event: DragEvent<HTMLDivElement>) {
@@ -267,7 +277,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   }
 
   function update<K extends keyof CoverSettingsOptions>(key: K, value: CoverSettingsOptions[K]) {
-    setApprovedOutput(undefined);
+    setStudioImage(undefined);
     discardExport();
     setError("");
     setStatus("");
@@ -353,19 +363,20 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   const notice = error && <p ref={errorNotice} tabIndex={-1} role="alert" className="rounded-lg border border-destructive/40 p-3 text-sm text-destructive">{error}</p>;
   return <div className="space-y-5">
     <div {...dropHandlers("book")} className={`space-y-3 rounded-lg border border-dashed p-4 ${dragTarget === "book" ? "border-primary bg-primary/10" : "border-border bg-background/60"}`}>
-      <input ref={bookControl} id="cover-epub-file" type="file" accept=".epub,application/epub+zip" hidden disabled={editingLocked}
+      <input ref={bookControl} id="cover-epub-file" type="file" accept=".epub,application/epub+zip" hidden disabled={archiveLocked}
         onChange={(event) => { acceptFiles(event.currentTarget.files, "book"); event.currentTarget.value = ""; }} />
       <div className="flex flex-wrap gap-2">
-        <Button ref={bookPicker} type="button" variant="outline" className="min-h-11" onClick={() => bookControl.current?.click()} disabled={editingLocked} aria-describedby="cover-epub-hint">
+        <Button ref={bookPicker} type="button" variant="outline" className="min-h-11" onClick={() => bookControl.current?.click()} disabled={archiveLocked} aria-describedby="cover-epub-hint">
           <FileArchive aria-hidden="true" /> Choose EPUB file
         </Button>
-        {(book || busy === "book") && <Button type="button" variant="ghost" className="min-h-11" onClick={() => clearBook()} disabled={editingLocked}>{book ? "Clear EPUB" : "Cancel reading"}</Button>}
+        {(book || busy === "book") && <Button type="button" variant="ghost" className="min-h-11" onClick={() => clearBook()} disabled={archiveLocked}>{book ? "Clear EPUB" : "Cancel reading"}</Button>}
       </div>
       <p id="cover-epub-hint" className="text-sm text-muted-foreground">Choose or drop one EPUB up to 64 MiB.</p>
       {book && <p dir="auto" className="text-sm [overflow-wrap:anywhere]">{book.file.name}</p>}
     </div>
     <p role="status" className={status ? "text-sm text-muted-foreground" : "sr-only"}>{status}</p>
     {(!book || (!image && !review)) && notice}
+    {initialImage && book?.discovery.supported && studioValidation?.status === "failed" && !busy && <Button type="button" variant="outline" className="min-h-11" onClick={() => void chooseImage(initialImage, true)}>Retry cover validation</Button>}
 
     {book && <section className="space-y-5" aria-labelledby="cover-work-heading">
       <h3 ref={workHeading} tabIndex={-1} id="cover-work-heading" className="font-serif text-xl font-bold focus:outline-none">Cover artwork</h3>

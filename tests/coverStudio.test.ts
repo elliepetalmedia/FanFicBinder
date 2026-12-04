@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   COVER_STUDIO_SIZES, EMPTY_BOOK, defaultStudioDesign, getStudioArtworkPlacement,
-  renderStudioCover, studioBookText, studioFilename, studioPalette,
+  renderStudioCover, studioBookText, studioFieldError, studioFilename, studioPalette,
 } from "../client/src/lib/coverStudio";
 import { COVER_STUDIO_FAMILIES, COVER_TEMPLATES, type CoverStudioBox } from "../client/src/lib/coverStudioTemplates";
 import { trackCoverStudioEvent } from "../client/src/lib/coverStudioAnalytics";
@@ -110,8 +110,29 @@ test("multilingual and multiline titles are kept intact and overflowing text pro
   renderStudioCover(canvas.canvas, { ...EMPTY_BOOK, title: "أرشيف النجوم ✦\n星の物語" }, design, 800);
   assert.equal(canvas.recorded.map(({ text }) => text).join(" "), "أرشيف النجوم ✦ 星の物語");
   assert.equal(canvas.recorded.at(-1)?.text, "星の物語");
-  assert.ok(canvas.recorded.every(({ direction }) => direction === "rtl"));
+  assert.equal(canvas.recorded.at(-1)?.direction, "ltr");
+  assert.ok(canvas.recorded.slice(0, -1).every(({ direction }) => direction === "rtl"));
   assert.throws(() => renderStudioCover(canvas.canvas, { ...EMPTY_BOOK, title: "Wide words ".repeat(33) }, design, 800), /shorten/i);
+});
+
+test("wrapped digits and punctuation keep their explicit paragraph's direction", () => {
+  const canvas = recordedCanvas();
+  renderStudioCover(canvas.canvas, { ...EMPTY_BOOK, title: "(أرشيف) 12345678 98765432!\n(2026) English text" }, defaultStudioDesign(), 800);
+  const split = canvas.recorded.findIndex(({ text }) => text.includes("2026"));
+  assert.ok(split > 1);
+  assert.ok(canvas.recorded.slice(0, split).every(({ direction }) => direction === "rtl"));
+  assert.ok(canvas.recorded.slice(split).every(({ direction }) => direction === "ltr"));
+});
+
+test("raw field limits count Unicode code points and whitespace before filtering hidden text", () => {
+  assert.equal(studioFieldError("✨😀".repeat(200)), null);
+  assert.match(studioFieldError("✨😀".repeat(200) + " ") ?? "", /400 Unicode/);
+  assert.match(studioFieldError("a\u0000") ?? "", /control characters/);
+  for (const field of Object.keys(EMPTY_BOOK)) {
+    const book = { ...EMPTY_BOOK, title: "Cover", [field]: " ".repeat(401) };
+    const hidden = ["subtitle", "author", "series", "tagline"] as const;
+    assert.throws(() => renderStudioCover(recordedCanvas().canvas, book, { ...defaultStudioDesign(), hidden }, 800), /400 Unicode/);
+  }
 });
 
 test("visibility filters and series edits preserve entered book data and the selected design", () => {

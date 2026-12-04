@@ -1377,6 +1377,10 @@ function testCoverStudioPrerender() {
   const route = seoRoutes.coverStudio;
   const html = readRouteHtml(route.path);
   const url = getCanonicalUrl(route);
+  const studioStylesheet = html.match(/<link rel="stylesheet" href="(\/assets\/cover-studio-[^"]+\.css)" \/>/);
+  assert.ok(studioStylesheet && studioStylesheet.index! < html.indexOf("</head>"));
+  assert.ok(fs.existsSync(path.join(repoRoot, "dist/public", studioStylesheet[1])));
+  assert.ok(!readRouteHtml("/").includes(studioStylesheet[1]));
   assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
   assert.ok(html.includes(`rel="canonical" href="${url}"`));
   assert.ok(html.includes(`property="og:url" content="${url}"`));

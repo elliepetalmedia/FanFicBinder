@@ -25,6 +25,18 @@ export interface BookDetails {
 }
 
 export const EMPTY_BOOK: BookDetails = { title: "", subtitle: "", author: "", series: "", volume: "", tagline: "" };
+export const STUDIO_FIELD_LIMIT = 400;
+
+/** Check the raw field, including spaces and fields hidden in the design. */
+export function studioFieldError(text: string): string | null {
+  let count = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (++count > STUDIO_FIELD_LIMIT) return `Use ${STUDIO_FIELD_LIMIT} Unicode characters or fewer, including spaces and line breaks.`;
+    if (text.codePointAt(index)! > 0xffff) index += 1;
+  }
+  return /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(text)
+    ? "Remove control characters from this field." : null;
+}
 export const OPTIONAL_TEXT = ["subtitle", "author", "series", "tagline"] as const;
 export type OptionalText = (typeof OPTIONAL_TEXT)[number];
 
@@ -143,10 +155,7 @@ function setTextStyle(context: CanvasRenderingContext2D, style: TextStyle, size:
 }
 
 function fitText(context: CanvasRenderingContext2D, label: string, value: string, box: CoverBox, style: TextStyle) {
-  if (value.length > 400 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value)) {
-    throw new RangeError(`Edit the ${label} to use at most 400 characters and remove any control characters.`);
-  }
-  context.direction = textDirection(value);
+  const paragraphs = value.split(/\r\n?|\n/).map((text) => ({ text, direction: textDirection(text) }));
   for (let size = style.size; size >= style.minSize; size -= 1) {
     setTextStyle(context, style, size);
     const measure = (line: string) => {
@@ -155,20 +164,26 @@ function fitText(context: CanvasRenderingContext2D, label: string, value: string
     };
     // Keep padding for glyph overhangs and one-pixel rounding differences across browsers.
     const innerWidth = box.width - 12;
-    let lines: string[];
+    let lines: { text: string; direction: CanvasDirection }[];
     try {
-      lines = wrapRecapText(value, innerWidth, measure);
+      lines = paragraphs.flatMap(({ text, direction }) => {
+        context.direction = direction;
+        return wrapRecapText(text, innerWidth, measure).map((line) => ({ text: line, direction }));
+      });
     } catch (error) {
       if (error instanceof RangeError) continue;
       throw error;
     }
     if (lines.length > style.maxLines) continue;
-    const metrics = lines.map((line) => context.measureText(line));
+    const metrics = lines.map(({ text, direction }) => {
+      context.direction = direction;
+      return context.measureText(text);
+    });
     const ascent = Math.max(size * 0.8, ...metrics.map((line) => line.actualBoundingBoxAscent || 0));
     const descent = Math.max(size * 0.23, ...metrics.map((line) => line.actualBoundingBoxDescent || 0));
     const step = Math.max(size * 1.12, ascent + descent + size * 0.04);
     const height = ascent + descent + (lines.length - 1) * step;
-    if (height <= box.height) return { value, lines, size, ascent, step, height, style };
+    if (height <= box.height) return { lines, size, ascent, step, height, style };
   }
   throw new RangeError(`The ${label} does not fit at a readable size. Shorten it, hide optional text, or choose another template.`);
 }
@@ -190,9 +205,11 @@ function drawTextGroup(
   const x = context.textAlign === "left" ? box.x + 6 : context.textAlign === "right" ? box.x + box.width - 6 : box.x + box.width / 2;
   let y = box.y + (box.height - height) * (position === "higher" ? 0.16 : position === "lower" ? 0.84 : 0.5);
   for (const block of blocks) {
-    context.direction = textDirection(block.value);
     setTextStyle(context, block.style, block.size);
-    block.lines.forEach((line, index) => context.fillText(line, x, y + block.ascent + index * block.step));
+    block.lines.forEach(({ text, direction }, index) => {
+      context.direction = direction;
+      context.fillText(text, x, y + block.ascent + index * block.step);
+    });
     y += block.height + gap;
   }
 }
@@ -210,6 +227,10 @@ export function renderStudioCover(
   }
   const template = COVER_TEMPLATES.find(({ id }) => id === design.templateId);
   if (!template) throw new RangeError("Choose an available cover template.");
+  for (const [field, value] of Object.entries(book)) {
+    const error = studioFieldError(value);
+    if (error) throw new RangeError(`${field[0].toUpperCase()}${field.slice(1)}. ${error}`);
+  }
   const values = studioBookText(book, design.hidden);
   const palette = studioPalette(template, design);
   const scale = width / 800;

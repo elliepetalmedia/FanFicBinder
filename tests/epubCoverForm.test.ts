@@ -1,0 +1,316 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as React from "react";
+import { act, createElement } from "react";
+import { JSDOM } from "jsdom";
+import JSZip from "jszip";
+import { EpubCoverForm } from "../client/src/components/reading/EpubCoverForm";
+import { openEpubArchive } from "../client/src/lib/epubArchive";
+import type { ArchiveReply, ArchiveRequest } from "../client/src/lib/epubWorkerProtocol";
+import { createEpub3InspectorFixture } from "./fixtures/epubInspectorFixtures";
+
+class LocalArchiveWorker {
+  static instances: LocalArchiveWorker[] = [];
+  onmessage: ((event: { data: ArchiveReply }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessageerror: (() => void) | null = null;
+  terminated = false;
+  private reader?: Awaited<ReturnType<typeof openEpubArchive>>;
+
+  constructor() {
+    LocalArchiveWorker.instances.push(this);
+  }
+
+  postMessage(message: ArchiveRequest) {
+    void this.process(message);
+  }
+
+  terminate() {
+    this.terminated = true;
+  }
+
+  private async process(message: ArchiveRequest) {
+    try {
+      if (message.type === "open") {
+        this.reader = await openEpubArchive(message.file);
+        this.reply(message.id, {
+          type: "index",
+          count: this.reader.entryCount,
+          entries: this.reader.paths.map((path) => [path, this.reader!.size(path)!]),
+        });
+      } else {
+        assert.ok(this.reader);
+        const bytes = await this.reader.read(message.path, message.maxBytes);
+        this.reply(message.id, { type: "entry", bytes });
+      }
+    } catch (problem) {
+      this.onmessage?.({
+        data: { id: message.id, ok: false, message: problem instanceof Error ? problem.message : "fixture worker error" },
+      });
+    }
+  }
+
+  private reply(id: number, payload: Extract<ArchiveReply, { ok: true }>["payload"]) {
+    this.onmessage?.({ data: { id, ok: true, payload } });
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+async function createCoverlessBook(filename: string, fixedLayout = false) {
+  const archive = await JSZip.loadAsync(await createEpub3InspectorFixture());
+  const packageFile = archive.file("OPS/Book Files/package.opf");
+  assert.ok(packageFile);
+  let packageXml = await packageFile.async("string");
+  packageXml = packageXml.replace(/\s*<item id="cover"[^>]*\/>/, "");
+  if (fixedLayout) {
+    packageXml = packageXml.replace(/(<metadata\b[^>]*>)/, "$1<meta property=\"rendition:layout\">pre-paginated</meta>");
+  }
+  archive.file("OPS/Book Files/package.opf", packageXml);
+  archive.remove("OPS/Images/cover.png");
+  archive.file("mimetype", "application/epub+zip", { compression: "STORE" });
+  return new File([await archive.generateAsync({ type: "uint8array", compression: "DEFLATE" })], filename, {
+    type: "application/epub+zip",
+  });
+}
+
+async function fixtureCoverPng() {
+  const archive = await JSZip.loadAsync(await createEpub3InspectorFixture());
+  const cover = archive.file("OPS/Images/cover.png");
+  assert.ok(cover);
+  return cover.async("uint8array");
+}
+
+interface HarnessOptions {
+  initialImage?: File;
+  createImageBitmap?: (blob: Blob) => Promise<ImageBitmap>;
+}
+
+async function mountForm(options: HarnessOptions = {}) {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
+  const savedGlobals = new Map<string, PropertyDescriptor | undefined>();
+  const setGlobal = (name: string, value: unknown) => {
+    savedGlobals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  };
+  setGlobal("window", dom.window);
+  setGlobal("document", dom.window.document);
+  setGlobal("navigator", dom.window.navigator);
+  setGlobal("HTMLElement", dom.window.HTMLElement);
+  setGlobal("Node", dom.window.Node);
+  setGlobal("DOMParser", dom.window.DOMParser);
+  setGlobal("XMLSerializer", dom.window.XMLSerializer);
+  setGlobal("Event", dom.window.Event);
+  setGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  setGlobal("React", React);
+  setGlobal("Worker", LocalArchiveWorker);
+  setGlobal("createImageBitmap", options.createImageBitmap ?? (async () => ({
+    width: 80,
+    height: 120,
+    close() {},
+  } as ImageBitmap)));
+  setGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(performance.now()), 0));
+  setGlobal("cancelAnimationFrame", (handle: number) => clearTimeout(handle));
+
+  const createdUrls: string[] = [];
+  const revokedUrls: string[] = [];
+  const previousCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+  const previousRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+  Object.defineProperty(URL, "createObjectURL", {
+    configurable: true,
+    value: () => {
+      const url = `blob:epub-form-${createdUrls.length + 1}`;
+      createdUrls.push(url);
+      return url;
+    },
+  });
+  Object.defineProperty(URL, "revokeObjectURL", {
+    configurable: true,
+    value: (url: string) => revokedUrls.push(url),
+  });
+
+  const document = dom.window.document;
+  const originalCreateElement = document.createElement.bind(document);
+  Object.defineProperty(document, "createElement", {
+    configurable: true,
+    value: (tag: string) => {
+      if (tag.toLowerCase() !== "canvas") return originalCreateElement(tag);
+      let width = 0;
+      let height = 0;
+      const context = {
+        clearRect() {}, fillRect() {}, drawImage() {},
+        set imageSmoothingEnabled(_value: boolean) {},
+        set imageSmoothingQuality(_value: string) {},
+        set fillStyle(_value: string) {},
+      };
+      return {
+        get width() { return width; }, set width(value: number) { width = value; },
+        get height() { return height; }, set height(value: number) { height = value; },
+        getContext() { return context; },
+        toBlob(callback: BlobCallback, type = "image/png") {
+          void fixtureCoverPng().then((png) => callback(new Blob([png], { type })));
+        },
+      } as unknown as HTMLCanvasElement;
+    },
+  });
+
+  const { createRoot } = await import("react-dom/client");
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await act(async () => root.render(createElement(EpubCoverForm, {
+    ...(options.initialImage ? { initialImage: options.initialImage, analyticsContext: "cover-studio" as const } : {}),
+  })));
+
+  const selectFile = async (id: string, file: File) => {
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>(`#${id}`);
+      assert.ok(input, `expected #${id} file input`);
+      Object.defineProperty(input, "files", { configurable: true, value: [file] });
+      input.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+  };
+  const click = async (label: string) => {
+    await act(async () => {
+      const button = Array.from(container.querySelectorAll("button")).find((item) => item.textContent?.includes(label));
+      assert.ok(button, `expected button containing ${label}`);
+      button.click();
+    });
+  };
+  const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+  const waitFor = async (predicate: () => boolean, description: string) => {
+    const deadline = Date.now() + 5_000;
+    while (!predicate()) {
+      if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${description}. Text was: ${container.textContent}`);
+      await flush();
+    }
+  };
+  const unmount = async () => {
+    await act(async () => root.unmount());
+    Object.defineProperty(URL, "createObjectURL", previousCreate ?? { configurable: true, value: undefined });
+    Object.defineProperty(URL, "revokeObjectURL", previousRevoke ?? { configurable: true, value: undefined });
+    for (const [name, descriptor] of savedGlobals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+    dom.window.close();
+  };
+
+  return { container, createdUrls, revokedUrls, selectFile, click, flush, waitFor, unmount };
+}
+
+function delayFileRead(file: File) {
+  const original = file.arrayBuffer.bind(file);
+  const gate = deferred<ArrayBuffer>();
+  const started = deferred<void>();
+  Object.defineProperty(file, "arrayBuffer", {
+    configurable: true,
+    value: () => {
+      started.resolve();
+      return gate.promise;
+    },
+  });
+  return {
+    started: started.promise,
+    async release() { gate.resolve(await original()); },
+  };
+}
+
+test("a late review cannot replace a newer unsupported EPUB", async () => {
+  LocalArchiveWorker.instances = [];
+  const png = await fixtureCoverPng();
+  const approvedImage = new File([png], "studio-cover.png", { type: "image/png" });
+  const firstBook = await createCoverlessBook("A supported.epub");
+  const unsupportedBook = await createCoverlessBook("B fixed-layout.epub", true);
+  const harness = await mountForm({ initialImage: approvedImage });
+  try {
+    await harness.selectFile("cover-epub-file", firstBook);
+    await harness.waitFor(() => harness.container.textContent?.includes("Studio cover ready for review.") === true, "the studio artwork to load");
+
+    const delayedReviewRead = delayFileRead(firstBook);
+    await harness.click("Review cover change");
+    await delayedReviewRead.started;
+
+    await harness.selectFile("cover-epub-file", unsupportedBook);
+    await harness.waitFor(() => harness.container.textContent?.includes("B fixed-layout.epub") === true, "the replacement EPUB");
+    assert.match(harness.container.textContent ?? "", /fixed-layout/i);
+    assert.doesNotMatch(harness.container.textContent ?? "", /Review cover change/);
+
+    await delayedReviewRead.release();
+    await harness.flush();
+    assert.match(harness.container.textContent ?? "", /B fixed-layout\.epub/);
+    assert.match(harness.container.textContent ?? "", /fixed-layout/i);
+    assert.doesNotMatch(harness.container.textContent ?? "", /Review cover change/);
+  } finally {
+    await harness.unmount();
+  }
+});
+
+test("Studio image validation can retry in place and standalone cover selection remains available", async () => {
+  LocalArchiveWorker.instances = [];
+  const png = await fixtureCoverPng();
+  const approvedImage = new File([png], "studio-cover.png", { type: "image/png" });
+  const book = await createCoverlessBook("supported.epub");
+  let decoderCalls = 0;
+  const studio = await mountForm({
+    initialImage: approvedImage,
+    async createImageBitmap() {
+      decoderCalls += 1;
+      if (decoderCalls === 1) throw new Error("temporary decoder error");
+      return { width: 80, height: 120, close() {} } as ImageBitmap;
+    },
+  });
+  try {
+    await studio.selectFile("cover-epub-file", book);
+    await studio.waitFor(() => studio.container.textContent?.includes("Retry cover validation") === true, "the in-place image retry");
+    assert.match(studio.container.textContent ?? "", /supported\.epub/);
+    assert.ok(studio.container.querySelector("#cover-epub-file"));
+
+    await studio.click("Retry cover validation");
+    await studio.waitFor(() => studio.container.textContent?.includes("Studio cover ready for review.") === true, "the retry to validate the cover");
+    assert.equal(studio.container.querySelector("#cover-image-file"), null);
+    assert.equal(decoderCalls, 2);
+    assert.deepEqual(new Uint8Array(await approvedImage.arrayBuffer()), png);
+  } finally {
+    await studio.unmount();
+  }
+
+  const standalone = await mountForm();
+  try {
+    await standalone.selectFile("cover-epub-file", book);
+    await standalone.waitFor(() => standalone.container.textContent?.includes("supported.epub") === true, "the standalone EPUB to open");
+    assert.ok(standalone.container.querySelector("#cover-image-file"));
+    await standalone.selectFile("cover-image-file", approvedImage);
+    await standalone.waitFor(() => standalone.container.textContent?.includes("Replacement image ready to adjust.") === true, "standalone cover image validation");
+    assert.ok(standalone.container.querySelector("#cover-aspect"));
+    assert.ok(standalone.container.querySelector("#cover-fit"));
+  } finally {
+    await standalone.unmount();
+  }
+});
+
+test("unmount aborts a pending review and releases preview object URLs", async () => {
+  LocalArchiveWorker.instances = [];
+  const png = await fixtureCoverPng();
+  const approvedImage = new File([png], "studio-cover.png", { type: "image/png" });
+  const book = await createCoverlessBook("pending-review.epub");
+  const harness = await mountForm({ initialImage: approvedImage });
+  await harness.selectFile("cover-epub-file", book);
+  await harness.waitFor(() => harness.container.textContent?.includes("Studio cover ready for review.") === true, "the studio artwork to load");
+  const delayedReviewRead = delayFileRead(book);
+  await harness.click("Review cover change");
+  await delayedReviewRead.started;
+  const workers = LocalArchiveWorker.instances.slice();
+
+  await harness.unmount();
+  assert.ok(workers.some((worker) => worker.terminated));
+  assert.ok(harness.createdUrls.length > 0);
+  assert.deepEqual(harness.revokedUrls, harness.createdUrls);
+
+  await delayedReviewRead.release();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+});

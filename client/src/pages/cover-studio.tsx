@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { BookOpen, Download, ImagePlus, Palette, Type } from "lucide-react";
 import { Link } from "wouter";
 import { PublicPageShell, PublicSection } from "@/components/public/PublicPageShell";
@@ -8,7 +8,7 @@ import { useSEO } from "@/hooks/useSEO";
 import { decodeCoverImage, CoverImageError, type CoverImageFormat, type DecodedCoverImage } from "@/lib/coverImage";
 import {
   COVER_STUDIO_SIZES, EMPTY_BOOK, OPTIONAL_TEXT, STUDIO_FONT_CHOICES, defaultStudioDesign,
-  renderStudioCover, exportStudioCover, studioBookText,
+  renderStudioCover, exportStudioCover, studioBookText, studioFieldError, STUDIO_FIELD_LIMIT,
   type BookDetails, type StudioDesign, type StudioSize,
 } from "@/lib/coverStudio";
 import { COVER_STUDIO_FAMILIES, COVER_TEMPLATES, type CoverStudioTemplate } from "@/lib/coverStudioTemplates";
@@ -27,6 +27,20 @@ const bookFields = {
 } as const;
 const labels = { subtitle: "Subtitle", author: "Author", series: "Series and volume", tagline: "Tagline" };
 
+class EpubEditorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    return this.state.failed
+      ? <p role="alert" className="studio-warning">The EPUB editor could not open. You can still edit and download your cover image.</p>
+      : this.props.children;
+  }
+}
+
 function exampleBook(template: CoverStudioTemplate): BookDetails {
   return { ...EMPTY_BOOK, title: template.exampleTitle, author: "Avery Vale" };
 }
@@ -43,6 +57,22 @@ function Range({ name, label, value, min, max, suffix = "%", onChange }: {
 }) {
   return <Field name={name} label={`${label} · ${value}${suffix}`}>
     <input id={`studio-${name}`} type="range" min={min} max={max} value={value} onChange={(event) => onChange(event.currentTarget.valueAsNumber)} />
+  </Field>;
+}
+
+function BookField({ name, value, onChange }: {
+  name: keyof BookDetails; value: string; onChange: (value: string) => void;
+}) {
+  const error = studioFieldError(value);
+  const id = `studio-${name}`;
+  const common = {
+    id, dir: "auto", value, "aria-invalid": error ? true : undefined,
+    "aria-describedby": error ? `studio-book-limit ${id}-error` : "studio-book-limit",
+    onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(event.currentTarget.value),
+  };
+  return <Field name={name} label={bookFields[name]}>
+    {name === "title" ? <textarea {...common} rows={2} /> : <input {...common} />}
+    {error && <p id={`${id}-error`} className="studio-warning" aria-live="polite">{error}</p>}
   </Field>;
 }
 
@@ -74,7 +104,8 @@ export default function CoverStudio() {
   const template = COVER_TEMPLATES.find(({ id }) => id === design.templateId) ?? COVER_TEMPLATES[0];
   const palette = template.palettes[design.palette];
   const displayedBook = isExample ? exampleBook(template) : book;
-  const visible = studioBookText(displayedBook, design.hidden);
+  const invalidBook = Object.values(book).some((value) => studioFieldError(value) !== null);
+  const visible = studioBookText(invalidBook ? EMPTY_BOOK : displayedBook, design.hidden);
   const dimensions = COVER_STUDIO_SIZES[size];
 
   function start() {
@@ -99,14 +130,19 @@ export default function CoverStudio() {
   }
 
   function chooseTemplate(next: CoverStudioTemplate) {
+    if (next.id === design.templateId) return;
     invalidate();
-    setDesign(defaultStudioDesign(next.id));
+    setDesign((previous) => ({ ...defaultStudioDesign(next.id), hidden: previous.hidden }));
   }
 
   function replaceBook(next: BookDetails) {
     invalidate();
     setBook(next);
     setIsExample(false);
+  }
+
+  function bookField(name: keyof BookDetails) {
+    return <BookField name={name} value={book[name]} onChange={(value) => replaceBook({ ...book, [name]: value })} />;
   }
 
   function removeArtwork() {
@@ -184,7 +220,7 @@ export default function CoverStudio() {
   }, [downloadUrl]);
 
   async function generate() {
-    if (artworkPending || activeExport.current) return;
+    if (invalidBook || artworkPending || activeExport.current) return;
     start();
     const request = new AbortController();
     activeExport.current = request;
@@ -236,21 +272,18 @@ export default function CoverStudio() {
           <div className="studio-panel">
             <h3><BookOpen size={17} aria-hidden="true" /> Book details</h3>
             <p className="studio-help">{isExample ? "The preview shows a fictional cover until you enter book details." : "Credit the original author when designing a fanfiction cover."}</p>
-            <Field name="title" label="Title">
-              <textarea id="studio-title" rows={2} dir="auto" value={book.title} onChange={(event) => replaceBook({ ...book, title: event.currentTarget.value })} />
-            </Field>
-            <Field name="author" label={bookFields.author}>
-              <input id="studio-author" dir="auto" value={book.author} onChange={(event) => replaceBook({ ...book, author: event.currentTarget.value })} />
-            </Field>
+            <p id="studio-book-limit" className="studio-help">Each field allows {STUDIO_FIELD_LIMIT} Unicode characters (code points), including spaces and line breaks. This applies to hidden text too.</p>
+            {bookField("title")}
+            {bookField("author")}
             <details className="studio-disclosure">
               <summary>Subtitle, series and tagline</summary>
               <div className="studio-disclosure-body">
-                <Field name="subtitle" label={bookFields.subtitle}><input id="studio-subtitle" dir="auto" value={book.subtitle} onChange={(event) => replaceBook({ ...book, subtitle: event.currentTarget.value })} /></Field>
+                {bookField("subtitle")}
                 <div className="studio-pair">
-                  <Field name="series" label={bookFields.series}><input id="studio-series" dir="auto" value={book.series} onChange={(event) => replaceBook({ ...book, series: event.currentTarget.value })} /></Field>
-                  <Field name="volume" label={bookFields.volume}><input id="studio-volume" dir="auto" value={book.volume} onChange={(event) => replaceBook({ ...book, volume: event.currentTarget.value })} /></Field>
+                  {bookField("series")}
+                  {bookField("volume")}
                 </div>
-                <Field name="tagline" label={bookFields.tagline}><input id="studio-tagline" dir="auto" value={book.tagline} onChange={(event) => replaceBook({ ...book, tagline: event.currentTarget.value })} /></Field>
+                {bookField("tagline")}
               </div>
             </details>
             <Button type="button" variant="outline" size="sm" onClick={() => replaceBook(EMPTY_BOOK)}>Clear book details</Button>
@@ -378,7 +411,7 @@ export default function CoverStudio() {
                 </select>
               </Field>
             </div>
-            {!result && <Button type="button" className="w-full" onClick={() => void generate()} disabled={generating || artworkPending || !previewReady || !!previewError}>
+            {!result && <Button type="button" className="w-full" onClick={() => void generate()} disabled={invalidBook || generating || artworkPending || !previewReady || !!previewError}>
               <Download aria-hidden="true" /> {generating ? "Generating image…" : "Generate cover image"}
             </Button>}
             <div role="status" className="studio-help">
@@ -401,9 +434,11 @@ export default function CoverStudio() {
     {embed && result && <section className="studio-panel" aria-labelledby="studio-embed-heading">
       <h2 id="studio-embed-heading" tabIndex={-1} ref={embedHeading} className="font-serif text-2xl font-bold">Add this cover to an EPUB</h2>
       <p>Select a book, review its existing cover and the proposed changes, then generate a new EPUB. Editing the cover design clears this review.</p>
-      <Suspense fallback={<p role="status">Loading EPUB cover tools…</p>}>
-        <EpubCoverForm initialImage={result.file} analyticsContext="cover-studio" />
-      </Suspense>
+      <EpubEditorBoundary>
+        <Suspense fallback={<p role="status">Loading EPUB cover tools…</p>}>
+          <EpubCoverForm initialImage={result.file} analyticsContext="cover-studio" />
+        </Suspense>
+      </EpubEditorBoundary>
     </section>}
 
     <section id="cover-templates" aria-labelledby="studio-templates-heading" className="space-y-4">

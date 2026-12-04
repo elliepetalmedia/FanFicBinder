@@ -221,7 +221,9 @@ keeps drafts in memory for the current session.
 `coverStudioArt.ts` draws the original ornaments. The same renderer lays out
 preview and export on an 800 × 1200 coordinate grid with system font fallbacks.
 It measures complete lines and reports when text will not fit. Each printable
-field allows up to 400 UTF-16 code units, subject to the template's layout.
+field accepts up to 400 Unicode code points, counting spaces and line breaks
+in the raw value even when the field is hidden. The template layout checks
+whether the visible text fits separately.
 The prerendered gallery uses small WebP images of the fictional template samples.
 These samples come from the studio renderer and use local system fonts.
 

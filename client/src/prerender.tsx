@@ -116,13 +116,21 @@ function getRouteOutputPath(route: SeoRoute): string {
 
 async function prerender() {
   const template = await fs.readFile(templatePath, "utf-8");
+  const manifest: Record<string, { css?: string[] }> = JSON.parse(
+    await fs.readFile(path.join(publicDir, ".vite", "manifest.json"), "utf-8"),
+  );
+  const studioStyles = manifest["src/pages/cover-studio.tsx"]?.css ?? [];
 
   for (const route of seoRouteList) {
     const appHtml = renderToString(<PrerenderApp path={route.path} />);
-    const html = applyRouteHead(
+    let html = applyRouteHead(
       template.replace('<div id="root"></div>', `<div id="root">${appHtml}</div>`),
       route,
     );
+    if (route.id === "coverStudio") {
+      const stylesheets = studioStyles.map((file) => `    <link rel="stylesheet" href="/${escapeHtml(file)}" />`).join("\n");
+      html = html.replace("</head>", `${stylesheets}\n  </head>`);
+    }
     const outputPath = getRouteOutputPath(route);
 
     await fs.mkdir(path.dirname(outputPath), { recursive: true });

@@ -13,7 +13,7 @@
     "db:push": "drizzle-kit push",
     "verify": "npm run check && npm run build && npm run test:all",
     "test:all": "npm run test:targeted && npm run test:standalone",
-    "test:standalone": "node --import tsx --test tests/coverImage.test.ts tests/coverStudio.test.ts tests/bookbinding.test.ts tests/bookbindingHandoff.test.ts tests/bookbindingAnalytics.test.ts tests/coverUpload.test.ts tests/epubArchive.test.ts tests/epubCover.test.ts tests/epubExporter.test.ts tests/epubMetadataArchive.test.ts tests/epubMetadataDom.test.ts",
+    "test:standalone": "node --import tsx --test tests/coverImage.test.ts tests/coverStudio.test.ts tests/bookbinding.test.ts tests/bookbindingHandoff.test.ts tests/bookbindingAnalytics.test.ts tests/coverUpload.test.ts tests/epubArchive.test.ts tests/epubCover.test.ts tests/epubCoverForm.test.ts tests/epubExporter.test.ts tests/epubMetadataArchive.test.ts tests/epubMetadataDom.test.ts",
     "verify:epubcheck": "tsx tests/runEpubCheck.ts"
   },
   "notes": "removed framer motion dependency",
