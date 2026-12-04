@@ -1377,10 +1377,15 @@ function testCoverStudioPrerender() {
   const route = seoRoutes.coverStudio;
   const html = readRouteHtml(route.path);
   const url = getCanonicalUrl(route);
-  const studioStylesheet = html.match(/<link rel="stylesheet" href="(\/assets\/cover-studio-[^"]+\.css)" \/>/);
-  assert.ok(studioStylesheet && studioStylesheet.index! < html.indexOf("</head>"));
-  assert.ok(fs.existsSync(path.join(repoRoot, "dist/public", studioStylesheet[1])));
-  assert.ok(!readRouteHtml("/").includes(studioStylesheet[1]));
+  const publicDir = path.join(repoRoot, "dist/public");
+  const manifest = JSON.parse(fs.readFileSync(path.join(publicDir, ".vite/manifest.json"), "utf8"));
+  const styles = manifest["src/pages/cover-studio.tsx"]?.css;
+  assert.ok(Array.isArray(styles) && styles.length > 0);
+  for (const stylesheet of styles) {
+    assert.ok(html.slice(0, html.indexOf("</head>")).includes(`<link rel="stylesheet" href="/${stylesheet}" />`));
+    assert.ok(fs.statSync(path.join(publicDir, stylesheet)).isFile());
+    assert.ok(!readRouteHtml("/").includes(`/${stylesheet}`));
+  }
   assert.equal(countMatches(html, /<h1(?:\s[^>]*)?>/g), 1);
   assert.ok(html.includes(`rel="canonical" href="${url}"`));
   assert.ok(html.includes(`property="og:url" content="${url}"`));

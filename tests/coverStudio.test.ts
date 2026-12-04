@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { JSDOM } from "jsdom";
 import {
   COVER_STUDIO_SIZES, EMPTY_BOOK, defaultStudioDesign, getStudioArtworkPlacement,
   renderStudioCover, studioBookText, studioFieldError, studioFilename, studioPalette,
@@ -68,9 +69,12 @@ test("formats use safe filenames and output presets keep a 2:3 ratio", () => {
   ]);
 });
 
+const { document } = new JSDOM().window;
+
 function recordedCanvas() {
   const recorded: { text: string; x: number; y: number; font: string; direction: string }[] = [];
   const context = new Proxy({
+    canvas: { ownerDocument: document },
     font: "",
     direction: "",
     letterSpacing: "",
@@ -122,6 +126,21 @@ test("wrapped digits and punctuation keep their explicit paragraph's direction",
   assert.ok(split > 1);
   assert.ok(canvas.recorded.slice(0, split).every(({ direction }) => direction === "rtl"));
   assert.ok(canvas.recorded.slice(split).every(({ direction }) => direction === "ltr"));
+});
+
+test("leading weak characters and directional marks follow HTML first-strong direction", () => {
+  for (const [title, direction] of [
+    ["(123) שלום next", "rtl"],
+    ["(123) next שלום", "ltr"],
+    ["\u200E שלום", "ltr"],
+    ["\u200F Latin", "rtl"],
+    ["(123) !", "ltr"],
+  ]) {
+    const { canvas, recorded } = recordedCanvas();
+    renderStudioCover(canvas, { ...EMPTY_BOOK, title }, defaultStudioDesign(), 800);
+    assert.ok(recorded.length);
+    assert.ok(recorded.every((line) => line.direction === direction), title);
+  }
 });
 
 test("raw field limits count Unicode code points and whitespace before filtering hidden text", () => {

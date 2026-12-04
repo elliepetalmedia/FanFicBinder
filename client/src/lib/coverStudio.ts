@@ -4,8 +4,6 @@ import { COVER_TEMPLATES, type CoverStudioTemplate } from "./coverStudioTemplate
 import { getRecapContrastRatio, wrapRecapText } from "./recapCard";
 
 const filenameSeparators = new RegExp("[^\\p{L}\\p{N}\\p{M}]+", "gu");
-const letter = new RegExp("\\p{L}", "u");
-const rightToLeft = new RegExp("[\\p{Script=Hebrew}\\p{Script=Arabic}\\p{Script=Syriac}\\p{Script=Thaana}\\p{Script=Nko}]", "u");
 
 export const COVER_STUDIO_SIZES = {
   small: { width: 800, height: 1200 },
@@ -144,18 +142,20 @@ interface TextStyle {
   maxLines: number;
 }
 
-function textDirection(text: string): CanvasDirection {
-  const firstLetter = text.match(letter)?.[0];
-  return firstLetter && rightToLeft.test(firstLetter) ? "rtl" : "ltr";
-}
-
 function setTextStyle(context: CanvasRenderingContext2D, style: TextStyle, size: number) {
   context.font = `${style.italic ? "italic " : ""}${style.weight} ${size}px ${style.font}`;
   if ("letterSpacing" in context) context.letterSpacing = `${style.spacing}px`;
 }
 
 function fitText(context: CanvasRenderingContext2D, label: string, value: string, box: CoverBox, style: TextStyle) {
-  const paragraphs = value.split(/\r\n?|\n/).map((text) => ({ text, direction: textDirection(text) }));
+  // HTML auto direction uses the Unicode first strong character (L, R or AL).
+  // A detached element has no inherited direction, so neutral-only text uses LTR.
+  const probe = context.canvas.ownerDocument.createElement("span");
+  probe.dir = "auto";
+  const paragraphs = value.split(/\r\n?|\n|\u2029/).map((text) => {
+    probe.textContent = text;
+    return { text, direction: probe.matches(":dir(rtl)") ? "rtl" as const : "ltr" as const };
+  });
   for (let size = style.size; size >= style.minSize; size -= 1) {
     setTextStyle(context, style, size);
     const measure = (line: string) => {

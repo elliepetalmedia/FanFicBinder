@@ -6,6 +6,8 @@ import { JSDOM } from "jsdom";
 import JSZip from "jszip";
 import { EpubCoverForm } from "../client/src/components/reading/EpubCoverForm";
 import { openEpubArchive } from "../client/src/lib/epubArchive";
+import { repackageEpubWithResources } from "../client/src/lib/epubMetadataArchive";
+import type { CoverExportReply, CoverExportRequest } from "../client/src/lib/epubCoverWorkerProtocol";
 import type { ArchiveReply, ArchiveRequest } from "../client/src/lib/epubWorkerProtocol";
 import { createEpub3InspectorFixture } from "./fixtures/epubInspectorFixtures";
 
@@ -15,14 +17,32 @@ class LocalArchiveWorker {
   onerror: (() => void) | null = null;
   onmessageerror: (() => void) | null = null;
   terminated = false;
+  file?: File;
+  exported?: Blob;
   private reader?: Awaited<ReturnType<typeof openEpubArchive>>;
 
   constructor() {
     LocalArchiveWorker.instances.push(this);
   }
 
-  postMessage(message: ArchiveRequest) {
+  postMessage(message: ArchiveRequest | CoverExportRequest) {
+    if ("replacements" in message) {
+      void this.export(message);
+      return;
+    }
+    if (message.type === "open") this.file = message.file;
     void this.process(message);
+  }
+
+  private async export(message: CoverExportRequest) {
+    const reply = this.onmessage as ((event: { data: CoverExportReply }) => void) | null;
+    try {
+      const result = await repackageEpubWithResources(message.file, message.packagePath, message.replacements, message.additions);
+      this.exported = result.blob;
+      reply?.({ data: { ok: true, result } });
+    } catch (error) {
+      reply?.({ data: { ok: false, message: String(error) } });
+    }
   }
 
   terminate() {
@@ -166,11 +186,11 @@ async function mountForm(options: HarnessOptions = {}) {
     ...(options.initialImage ? { initialImage: options.initialImage, analyticsContext: "cover-studio" as const } : {}),
   })));
 
-  const selectFile = async (id: string, file: File) => {
+  const selectFile = async (id: string, ...files: File[]) => {
     await act(async () => {
       const input = container.querySelector<HTMLInputElement>(`#${id}`);
       assert.ok(input, `expected #${id} file input`);
-      Object.defineProperty(input, "files", { configurable: true, value: [file] });
+      Object.defineProperty(input, "files", { configurable: true, value: files });
       input.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
     });
   };
@@ -228,14 +248,28 @@ test("a late review cannot replace a newer unsupported EPUB", async () => {
   const unsupportedBook = await createCoverlessBook("B fixed-layout.epub", true);
   const harness = await mountForm({ initialImage: approvedImage });
   try {
+    await harness.selectFile("cover-epub-file", firstBook, unsupportedBook);
+    const selectionNotice = () => [...harness.container.querySelectorAll('[role="status"]')]
+      .map((element) => element.textContent).join(" ");
+    assert.match(selectionNotice(), /No new book was opened\. No EPUB is selected/);
+    assert.equal(LocalArchiveWorker.instances.length, 0);
     await harness.selectFile("cover-epub-file", firstBook);
     await harness.waitFor(() => harness.container.textContent?.includes("Studio cover ready for review.") === true, "the studio artwork to load");
 
     const delayedReviewRead = delayFileRead(firstBook);
+    const priorWorkers = LocalArchiveWorker.instances.length;
     await harness.click("Review cover change");
     await delayedReviewRead.started;
+    const [reviewWorker] = LocalArchiveWorker.instances.slice(priorWorkers);
+    assert.equal(reviewWorker?.file, firstBook);
+    assert.equal(reviewWorker.terminated, false);
+    await harness.selectFile("cover-epub-file", firstBook, unsupportedBook);
+    assert.match(selectionNotice(), /No new book was opened\. Active EPUB: A supported\.epub\. Its cover review is still in progress/);
+    assert.equal(reviewWorker.terminated, false);
+    assert.equal(LocalArchiveWorker.instances.length, priorWorkers + 1);
 
     await harness.selectFile("cover-epub-file", unsupportedBook);
+    assert.equal(reviewWorker.terminated, true);
     await harness.waitFor(() => harness.container.textContent?.includes("B fixed-layout.epub") === true, "the replacement EPUB");
     assert.match(harness.container.textContent ?? "", /fixed-layout/i);
     assert.doesNotMatch(harness.container.textContent ?? "", /Review cover change/);
@@ -293,6 +327,44 @@ test("Studio image validation can retry in place and standalone cover selection 
   }
 });
 
+test("a rejected selection preserves the review and generated EPUB for the active book", async () => {
+  LocalArchiveWorker.instances = [];
+  const png = await fixtureCoverPng();
+  const image = new File([png], "approved.png", { type: "image/png" });
+  const book = await createCoverlessBook("current.epub");
+  const other = await createCoverlessBook("other.epub");
+  const original = await book.arrayBuffer();
+  const harness = await mountForm({ initialImage: image });
+  try {
+    await harness.selectFile("cover-epub-file", book);
+    await harness.waitFor(() => harness.container.textContent?.includes("Studio cover ready for review.") === true, "approved cover");
+    const delayedRead = delayFileRead(book);
+    await harness.click("Review cover change");
+    await delayedRead.started;
+    await harness.selectFile("cover-epub-file", book, other);
+    await delayedRead.release();
+    await harness.waitFor(() => harness.container.textContent?.includes("Its cover change is ready for your review.") === true,
+      "review completion for the previous book");
+    await harness.click("Generate updated EPUB");
+    await harness.waitFor(() => harness.container.textContent?.includes("Download updated EPUB") === true, "generated EPUB");
+    await harness.selectFile("cover-epub-file", book, other);
+    assert.match(harness.container.textContent ?? "", /No new book was opened\. Active EPUB: current\.epub\. Its updated EPUB is still available to download/);
+    const exported = LocalArchiveWorker.instances.find((worker) => worker.exported)?.exported;
+    assert.ok(exported);
+    const archive = await JSZip.loadAsync(await exported.arrayBuffer());
+    const opf = await archive.file("OPS/Book Files/package.opf")!.async("string");
+    const manifest = new DOMParser().parseFromString(opf, "application/xml");
+    const cover = [...manifest.getElementsByTagNameNS("http://www.idpf.org/2007/opf", "item")]
+      .find((item) => item.getAttribute("properties")?.split(/\s+/).includes("cover-image"));
+    assert.equal(cover?.getAttribute("media-type"), "image/png");
+    const path = new URL(cover!.getAttribute("href")!, "https://example.test/OPS/Book%20Files/package.opf").pathname;
+    assert.deepEqual(await archive.file(decodeURIComponent(path.slice(1)))!.async("uint8array"), png);
+    assert.deepEqual(await book.arrayBuffer(), original);
+  } finally {
+    await harness.unmount();
+  }
+});
+
 test("unmount aborts a pending review and releases preview object URLs", async () => {
   LocalArchiveWorker.instances = [];
   const png = await fixtureCoverPng();
@@ -302,12 +374,15 @@ test("unmount aborts a pending review and releases preview object URLs", async (
   await harness.selectFile("cover-epub-file", book);
   await harness.waitFor(() => harness.container.textContent?.includes("Studio cover ready for review.") === true, "the studio artwork to load");
   const delayedReviewRead = delayFileRead(book);
+  const priorWorkers = LocalArchiveWorker.instances.length;
   await harness.click("Review cover change");
   await delayedReviewRead.started;
-  const workers = LocalArchiveWorker.instances.slice();
+  const [reviewWorker] = LocalArchiveWorker.instances.slice(priorWorkers);
+  assert.equal(reviewWorker?.file, book);
+  assert.equal(reviewWorker.terminated, false);
 
   await harness.unmount();
-  assert.ok(workers.some((worker) => worker.terminated));
+  assert.equal(reviewWorker.terminated, true);
   assert.ok(harness.createdUrls.length > 0);
   assert.deepEqual(harness.revokedUrls, harness.createdUrls);
 

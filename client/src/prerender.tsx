@@ -119,7 +119,19 @@ async function prerender() {
   const manifest: Record<string, { css?: string[] }> = JSON.parse(
     await fs.readFile(path.join(publicDir, ".vite", "manifest.json"), "utf-8"),
   );
-  const studioStyles = manifest["src/pages/cover-studio.tsx"]?.css ?? [];
+  const studioEntry = "src/pages/cover-studio.tsx";
+  const studioStyles = manifest[studioEntry]?.css;
+  if (!Array.isArray(studioStyles) || studioStyles.length === 0) {
+    throw new Error(`Client manifest is missing route stylesheets for ${studioEntry}.`);
+  }
+  for (const file of studioStyles) {
+    if (typeof file !== "string" || !/^[\w./-]+\.css$/.test(file) ||
+        file.startsWith("/") || file.split("/").some((part) => !part || part === "." || part === "..")) {
+      throw new Error(`Cannot resolve stylesheet ${JSON.stringify(file)} for ${studioEntry} in the client manifest.`);
+    }
+    const asset = await fs.stat(path.join(publicDir, file)).catch(() => null);
+    if (!asset?.isFile()) throw new Error(`Missing built stylesheet ${file} for ${studioEntry}.`);
+  }
 
   for (const route of seoRouteList) {
     const appHtml = renderToString(<PrerenderApp path={route.path} />);

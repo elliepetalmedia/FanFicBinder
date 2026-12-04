@@ -73,6 +73,8 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   const [busy, setBusy] = useState<"book" | "image" | "review" | "export">();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [rejectedBookSelection, setRejectedBookSelection] = useState(false);
+  const [inspectingName, setInspectingName] = useState("");
   const [previewError, setPreviewError] = useState("");
   const [dragTarget, setDragTarget] = useState<"book" | "image">();
   const request = useRef<AbortController | undefined>(undefined);
@@ -170,6 +172,8 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
     request.current = undefined;
     resetPicture();
     setBook(undefined);
+    setRejectedBookSelection(false);
+    setInspectingName("");
     setBusy(undefined);
     setStatus("");
     setError("");
@@ -181,6 +185,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
     const controller = new AbortController();
     request.current = controller;
     setBusy("book");
+    setInspectingName(file.name);
     setStatus("Inspecting the EPUB cover…");
     track("epub_cover_changer_started");
     try {
@@ -197,6 +202,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
       if (request.current === controller) {
         request.current = undefined;
         setBusy(undefined);
+        setInspectingName("");
       }
     }
   }
@@ -250,7 +256,11 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   function acceptFiles(files: FileList | null, target: "book" | "image") {
     if (!files?.length || archiveLocked || (target === "image" && busy)) return;
     if (files.length !== 1) {
-      setError(target === "book" ? "Choose one EPUB at a time." : "Choose one replacement image at a time.");
+      if (target === "image") {
+        setError("Choose one replacement image at a time.");
+      } else {
+        setRejectedBookSelection(true);
+      }
       return;
     }
     if (target === "book") void chooseBook(files[0]);
@@ -373,6 +383,16 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
       </div>
       <p id="cover-epub-hint" className="text-sm text-muted-foreground">Choose or drop one EPUB up to 64 MiB.</p>
       {book && <p dir="auto" className="text-sm [overflow-wrap:anywhere]">{book.file.name}</p>}
+      <p role="status" className={rejectedBookSelection ? "text-sm text-muted-foreground [overflow-wrap:anywhere]" : "sr-only"}>
+        {rejectedBookSelection && <>
+          Choose one EPUB at a time. No new book was opened.{" "}
+          {book ? <>Active EPUB: <bdi>{book.file.name}</bdi>.{" "}
+            {busy === "review" ? "Its cover review is still in progress."
+              : generated ? "Its updated EPUB is still available to download."
+              : review ? "Its cover change is ready for your review." : "Its cover editing session is still active."}
+          </> : inspectingName ? <>Still inspecting <bdi>{inspectingName}</bdi>.</> : "No EPUB is selected."}
+        </>}
+      </p>
     </div>
     <p role="status" className={status ? "text-sm text-muted-foreground" : "sr-only"}>{status}</p>
     {(!book || (!image && !review)) && notice}
