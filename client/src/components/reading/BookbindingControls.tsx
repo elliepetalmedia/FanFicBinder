@@ -54,12 +54,13 @@ export function tryPlan<T>(evaluate: () => T): { value: T | null; error: string 
   }
 }
 
-export function NumberField({ options, value, onChange, hint, error }: {
+export function NumberField({ options, value, onChange, hint, error, maxLength = 30 }: {
   options: NumericInputOptions;
   value: string;
   onChange: (value: string) => void;
   hint?: string;
   error?: string;
+  maxLength?: number | null;
 }) {
   const id = useId();
   const [touched, setTouched] = useState(false);
@@ -68,7 +69,7 @@ export function NumberField({ options, value, onChange, hint, error }: {
     <label htmlFor={id} className="text-sm font-medium">{options.label}</label>
     <input id={id} className={controlClass} type="text" inputMode={options.integer ? "numeric" : "decimal"}
       value={value} onChange={(event) => onChange(event.target.value)} onBlur={() => setTouched(true)}
-      autoComplete="off" maxLength={30} aria-invalid={validation ? true : undefined}
+      autoComplete="off" maxLength={maxLength ?? undefined} aria-invalid={validation ? true : undefined}
       aria-describedby={[hint && `${id}-hint`, validation && `${id}-error`].filter(Boolean).join(" ") || undefined} />
     {hint && <p id={`${id}-hint`} className="text-sm text-muted-foreground">{hint}</p>}
     {validation && <p id={`${id}-error`} className="text-sm font-medium text-red-300">{validation}</p>}

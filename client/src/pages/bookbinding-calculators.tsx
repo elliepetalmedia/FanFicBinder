@@ -312,10 +312,11 @@ export function BookbindingSignatureCalculator() {
   const begin = useCalculatorActivity("signature", Boolean(output.value), transferred);
   function field(key: keyof typeof signatureFields, hint?: string) {
     const budget = output.value?.estimate;
-    const error = key === "packPrice" || key === "sheetPrice"
-      ? (key === "packPrice" ? budget?.packPriceText : budget?.sheetPriceText) === null ? budget?.budgetErrors[key] ?? "" : ""
-      : undefined;
-    return <NumberField key={key} options={signatureFields[key]} hint={hint} error={error} value={draft[key]} onChange={(value) => {
+    const priceField = key === "packPrice" || key === "sheetPrice" ? key : null;
+    const priceText = priceField === "packPrice" ? budget?.packPriceText : budget?.sheetPriceText;
+    const error = priceField ? (priceText === null ? budget?.budgetErrors[priceField] ?? "" : "") : undefined;
+    return <NumberField key={key} options={signatureFields[key]} hint={hint} error={error} value={draft[key]}
+      maxLength={priceField ? null : undefined} onChange={(value) => {
       begin(); setDraft((previous) => ({ ...previous, [key]: value }));
       if (key === "pages") setTransferred(false);
     }} />;
@@ -418,6 +419,7 @@ const emptySpine = {
 const allowances = { glue: "Glue allowance", sewing: "Sewing swell allowance", endpapers: "Endpaper allowance", other: "Other allowance" } as const;
 const spinePages = count("Final publication pages", MAX_PUBLICATION_PAGES);
 const stackSheets = count("Sheets in the measured stack", MAX_PUBLICATION_PAGES);
+const spinePageSources = { estimated: "Estimated", known: "Known or typeset", unspecified: "Unspecified" } as const;
 
 export function BookSpineCalculator() {
   const [method, setMethod] = useState<"caliper" | "stack">("caliper");
@@ -425,14 +427,14 @@ export function BookSpineCalculator() {
   const [pageCount, setPageCount] = useState("");
   const [stackCount, setStackCount] = useState("100");
   const [lengths, setLengths] = useState(emptySpine);
-  const [transferred, setTransferred] = useState(false);
-  const [pageSource, setPageSource] = useState<"estimated" | "known" | null>(null);
+  const [paddedByPlanner, setPaddedByPlanner] = useState(false);
+  const [pageSource, setPageSource] = useState<keyof typeof spinePageSources>("unspecified");
   useEffect(() => {
     const input = consumeBookbindingHandoff("spine");
     if (input?.destination === "spine") {
       setPageCount(String(input.paddedPublicationPages));
       setPageSource(input.source);
-      setTransferred(true);
+      setPaddedByPlanner(true);
     }
   }, []);
   const output = tryPlan(() => {
@@ -448,7 +450,7 @@ export function BookSpineCalculator() {
         measuredStackThicknessMm: readLength(lengths.stack, "Stack thickness")!, allowances: selectedAllowances })
       : calculateTextBlock({ pages, method, caliperPerLeafMm: readLength(lengths.caliper, "Paper thickness per leaf")!, allowances: selectedAllowances });
     const inputs: ResultRow[] = [
-      [transferred ? "Padded publication pages" : "Final publication pages", whole(pages)],
+      [paddedByPlanner ? "Padded publication pages" : "Final publication pages", whole(pages)],
       ["Measurement method", method === "stack" ? "Measured paper stack" : "Paper caliper per leaf"],
       ["Glue allowance", lengthText(selectedAllowances.glueMm ?? 0, unit)], ["Sewing swell allowance", lengthText(selectedAllowances.sewingMm ?? 0, unit)],
       ["Endpaper allowance", lengthText(selectedAllowances.endpaperMm ?? 0, unit)], ["Other allowance", lengthText(selectedAllowances.otherMm ?? 0, unit)],
@@ -462,7 +464,7 @@ export function BookSpineCalculator() {
         ["Estimated uncompressed text block", lengthText(result.textBlockThicknessMm, unit)],
         ["Entered binding allowances", lengthText(result.allowanceMm, unit)],
         ["Physical leaves", whole(result.leafCount)],
-        ["Page count source", `${pageSource === "estimated" ? "Estimated" : pageSource === "known" ? "Known or typeset" : "Manual entry, source unspecified"}${transferred ? " · padded by the signature planner" : ""}`],
+        ["Page count source", `${spinePageSources[pageSource]}${paddedByPlanner ? " · padded by the signature planner" : ""}`],
         [method === "stack" ? "Estimated caliper per leaf" : "Entered caliper per leaf", lengthText(result.caliperPerLeafMm, unit, 6)],
       ],
       notes: ["The leaf count rounds up from half the final page count. Any added blanks physically bound into the book belong in that count.",
@@ -470,24 +472,31 @@ export function BookSpineCalculator() {
     };
     return { result, plan };
   });
-  const begin = useCalculatorActivity("spine", Boolean(output.value), transferred);
+  const begin = useCalculatorActivity("spine", Boolean(output.value), paddedByPlanner);
   function field(key: keyof typeof emptySpine, label: string, optional = false, hint?: string) {
     return <LengthField key={key} unit={unit} draft={lengths[key]} label={label} optional={optional} hint={hint}
       minimum={optional ? 0 : MIN_PAPER_CALIPER_MM} maximum={key === "caliper" ? MAX_PAPER_CALIPER_MM : MAX_SPINE_WIDTH_MM}
       onChange={(value) => { begin(); setLengths((previous) => ({ ...previous, [key]: value })); }} />;
   }
   return <BookbindingPage route={spine} calculator="spine">
-    <CalculatorLayout heading="Measure your paper" focusOnTransfer={transferred} editor={<>
+    <CalculatorLayout heading="Measure your paper" focusOnTransfer={paddedByPlanner} editor={<>
       <NumberField options={spinePages} value={pageCount} onChange={(value) => {
-        begin(); setPageCount(value); setTransferred(false); setPageSource(null);
+        begin();
+        setPageCount(value);
+        const previous = tryPlan(() => fieldValue(pageCount, spinePages)).value;
+        const next = tryPlan(() => fieldValue(value, spinePages)).value;
+        if (previous !== next) {
+          setPaddedByPlanner(false);
+          setPageSource("unspecified");
+        }
       }}
         hint="Count all pages that will be bound, including signature padding." />
-      {transferred && <p role="status" className="text-sm text-muted-foreground">Padded page count received from the signature planner.</p>}
-      <Choice label="Page count source" value={pageSource ?? "unspecified"} onChange={(value) => {
-        begin(); setPageSource(value === "known" || value === "estimated" ? value : null);
+      {paddedByPlanner && <p role="status" className="text-sm text-muted-foreground">Padded page count received from the signature planner.</p>}
+      <Choice label="Page count source" value={pageSource} onChange={(value) => {
+        begin(); setPageSource(value === "known" || value === "estimated" ? value : "unspecified");
       }}>
-        <option value="unspecified">Manual entry, source unspecified</option>
-        <option value="known">Known or typeset</option><option value="estimated">Estimated</option>
+        <option value="unspecified">{spinePageSources.unspecified}</option>
+        <option value="known">{spinePageSources.known}</option><option value="estimated">{spinePageSources.estimated}</option>
       </Choice>
       <Choice label="Paper measurement method" value={method} onChange={(value) => { begin(); setMethod(value === "stack" ? "stack" : "caliper"); }}>
         <option value="caliper">Thickness per leaf (caliper)</option><option value="stack">Measure a stack of sheets</option>
@@ -505,7 +514,7 @@ export function BookSpineCalculator() {
         </div>
       </Advanced>
       <Button type="button" variant="outline" className="min-h-11" onClick={() => {
-        begin(); setTransferred(false); setPageSource("known"); setUnit("mm"); setStackCount("100");
+        begin(); setPaddedByPlanner(false); setPageSource("known"); setUnit("mm"); setStackCount("100");
         setPageCount(method === "stack" ? "400" : "300");
         setLengths({ ...emptySpine, caliper: millimeters("0.10"), stack: millimeters(12) });
       }}>Load worked example</Button>

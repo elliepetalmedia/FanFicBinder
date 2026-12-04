@@ -414,6 +414,12 @@ test("calculator routes preserve valid budget output and padding provenance thro
     await field("Sheets per paper pack", "50");
     await field("Currency symbol or code", "usd");
     await field("Price per pack", "10.005");
+    const price = [...document.querySelectorAll("label")].find((item) => item.textContent === "Cost per sheet")?.control;
+    assert.equal(price?.getAttribute("maxlength"), null);
+    await field("Cost per sheet", "1000000." + "0".repeat(29) + "1");
+    assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /supports up to 29 decimal places/);
+    assert.equal(row("Estimated cost of planned paper"), undefined);
+    assert.equal(row("Estimated whole-pack purchase cost"), "USD 20.01");
     await field("Cost per sheet", ".335");
     assert.equal(row("Estimated cost of planned paper"), "USD 21.11");
     assert.equal(row("Estimated whole-pack purchase cost"), "USD 20.01");
@@ -442,6 +448,12 @@ test("calculator routes preserve valid budget output and padding provenance thro
     assert.equal(row("Page count source"), "Known or typeset · padded by the signature planner");
     await field("Page count source", "estimated");
     assert.equal(row("Page count source"), "Estimated · padded by the signature planner");
+    await field("Page count source", "unspecified");
+    await field("Final publication pages", "0252");
+    assert.equal(row("Page count source"), "Unspecified · padded by the signature planner");
+    await copy();
+    assert.match(copied, /Page count source: Unspecified · padded by the signature planner/);
+    await field("Page count source", "estimated");
     await copy();
     assert.match(copied, /Page count source: Estimated · padded by the signature planner/);
     deny = true;
@@ -453,7 +465,7 @@ test("calculator routes preserve valid budget output and padding provenance thro
     await field("Measurement unit", "cm");
     assert.equal(row("Estimated spine design width"), "1.26 cm");
     await field("Final publication pages", "254");
-    assert.equal(row("Page count source"), "Manual entry, source unspecified");
+    assert.equal(row("Page count source"), "Unspecified");
     assert.equal(row("Physical leaves"), "127");
     await click("a", "Use this estimated spine width");
     assert.equal(window.location.pathname, seoRoutes.bookCoverSizeCalculator.path + "/");
@@ -479,6 +491,9 @@ test("calculator routes preserve valid budget output and padding provenance thro
     assert.equal(row("Page count source"), "Estimated · padded by the signature planner");
     assert.equal(window.location.search, "");
     assert.equal(calls.filter(([, event]) => event === "bookbinding_related_calculator_opened").length, 5);
+    await click("button", "Load worked example");
+    assert.equal(row("Page count source"), "Known or typeset");
+    assert.equal(row("Physical leaves"), "150");
   } finally {
     await act(async () => root.unmount());
     for (const key of Object.keys(globals)) {
