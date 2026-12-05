@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { JSDOM } from "jsdom";
+import JSZip from "jszip";
+import { createEpubBlob } from "../client/src/lib/exporters/epub";
+import { createReaderModeHTML } from "../client/src/lib/exporters/readerHtml";
 import { createProxyRouteHandler } from "../server/routes";
 import { createHandler } from "../functions/proxy.js";
 import {
@@ -17,7 +20,7 @@ import {
   parseRetryAfter,
   ProxyFetchError,
 } from "../client/src/lib/fetch/proxyContract";
-import { fetchReadableContent, ProxyRequestError, type ProxyUpstreamRequest } from "../shared/proxy-fetch";
+import { fetchReadableContent, MAX_RESPONSE_BYTES, ProxyRequestError, type ProxyUpstreamRequest } from "../shared/proxy-fetch";
 
 function chapter(url: string, nextUrl?: string, effectiveUrl = url): FetchChapterResult {
   return { title: url, content: `<p>${url}</p>`, nextUrl, effectiveUrl };
@@ -142,7 +145,7 @@ test("generic chapter traversal discards a response completed after cancellation
       controller.abort();
       return chapter(url);
     },
-    onChapter: () => added += 1,
+    onChapter: () => { added += 1; },
   });
   assert.equal(result.stopReason, "cancelled");
   assert.equal(added, 0);
@@ -276,6 +279,27 @@ test("proxy failure contract parses Retry-After and maps legacy platform throttl
   assert.equal(classifyProxyFailure(429, "local_rate_limit"), "local_rate_limit");
   assert.equal(classifyProxyFailure(429, null), "local_rate_limit");
   assert.equal(classifyProxyFailure(404, null), "permanent");
+});
+
+test("an inherited proxy deadline pauses a new import before starting a long timer", async () => {
+  let now = 10_000;
+  const waited: number[] = [];
+  const pacer = createProxyPacer({ now: () => now, delay: async (milliseconds) => {
+    waited.push(milliseconds);
+    now += milliseconds;
+  } });
+  const site = "https://archiveofourown.org/works/123";
+  pacer.deferUntil(site, "upstream_rate_limit", "130000");
+  await assert.rejects(pacer(site, undefined, 10_000), (error: unknown) =>
+    error instanceof ProxyFetchError && error.kind === "upstream_rate_limit" && error.retryAfterAt === "130000");
+  assert.deepEqual(waited, []);
+  await pacer("https://unrelated.example/chapter", undefined, 10_000);
+  now = 130_000;
+  await pacer(site, undefined, 10_000);
+  assert.deepEqual(waited, []);
+  pacer.deferUntil(site, "local_rate_limit", "9999999999999999999999");
+  await assert.rejects(pacer("https://unrelated.example/chapter", undefined, 60_000), (error: unknown) =>
+    error instanceof ProxyFetchError && error.kind === "local_rate_limit" && error.retryAfterAt === "9999999999999999999999");
 });
 
 test("ordinary pages retain generic extraction", () => {
@@ -463,6 +487,174 @@ test("Netlify and Express proxy adapters preserve source URL and structured thro
     error: "Too many proxy requests. Try again shortly.",
     kind: "local_rate_limit",
   });
+});
+
+test("proxy decodes bounded response bytes using charset headers, BOMs, and HTML declarations", async () => {
+  const sourceUrl = "https://story.example/start";
+  const prefix = Buffer.from("<html><body>", "ascii");
+  const suffix = Buffer.from("</body></html>", "ascii");
+  const cp1252Body = Buffer.concat([prefix, Buffer.from([0x93]), Buffer.from("caf", "ascii"), Buffer.from([0xe9, 0x94]), suffix]);
+  const expected = "<html><body>“café”</body></html>";
+
+  const fetchBytes = (body: Uint8Array, contentType: string) => fetchReadableContent(sourceUrl, {
+    lookup: async () => [{ address: "8.8.8.8", family: 4 }],
+    request: async (_url, config) => {
+      assert.equal(config.responseType, "arraybuffer", "the proxy must retain upstream bytes until charset detection");
+      return {
+        status: 200,
+        data: body,
+        headers: { "content-type": contentType },
+      } as never;
+    },
+  });
+
+  const decoded = await fetchBytes(cp1252Body, "text/html; charset=windows-1252");
+  assert.equal(decoded.content, "<html><body>“café”</body></html>");
+  assert.equal(decoded.effectiveUrl, sourceUrl);
+
+  const netlify = await createHandler(async () => decoded)(
+    new Request("https://fanficbinder.example/api/proxy?url=" + encodeURIComponent(sourceUrl)),
+  );
+  assert.equal(await netlify.text(), expected);
+  assert.equal(netlify.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(netlify.headers.get("x-source-url"), sourceUrl);
+
+  const express = createExpressResponse();
+  await createProxyRouteHandler(async () => decoded, () => false)({
+    ip: "test-encoded-response",
+    socket: { remoteAddress: "test-encoded-response" },
+    protocol: "https",
+    get: () => "fanficbinder.example",
+    originalUrl: "/api/proxy?url=https%3A%2F%2Fstory.example%2Fstart",
+    headers: {},
+    query: { url: sourceUrl },
+  } as never, express.response as never, () => undefined);
+  assert.equal(express.statusCode, 200);
+  assert.equal(express.body, expected);
+  assert.equal(express.headers["content-type"], "text/plain; charset=utf-8");
+  assert.equal(express.headers["x-source-url"], sourceUrl);
+
+  const utf8Body = Buffer.concat([
+    Buffer.from([0xef, 0xbb, 0xbf]),
+    Buffer.from(expected, "utf8"),
+  ]);
+  assert.equal((await fetchBytes(utf8Body, "text/html")).content, expected);
+  assert.equal((await fetchBytes(Buffer.from(expected, "utf8"), "text/html; charset=utf-8")).content, expected);
+
+  const metaDeclaredBody = Buffer.concat([
+    Buffer.from('<html><head><meta charset="windows-1252"></head><body>', "ascii"),
+    Buffer.from([0x93]),
+    Buffer.from("caf", "ascii"),
+    Buffer.from([0xe9, 0x94]),
+    Buffer.from("</body></html>", "ascii"),
+  ]);
+  assert.equal((await fetchBytes(metaDeclaredBody, "text/html")).content,
+    '<html><head><meta charset="windows-1252"></head><body>“café”</body></html>');
+
+  const contentTypeMetaBody = Buffer.concat([
+    Buffer.from('<html><head><meta http-equiv="Content-Type" content="text/html; charset=windows-1252"></head><body>', "ascii"),
+    Buffer.from([0x93]),
+    Buffer.from("caf", "ascii"),
+    Buffer.from([0xe9, 0x94]),
+    Buffer.from("</body></html>", "ascii"),
+  ]);
+  assert.equal((await fetchBytes(contentTypeMetaBody, "text/html")).content,
+    '<html><head><meta http-equiv="Content-Type" content="text/html; charset=windows-1252"></head><body>“café”</body></html>');
+
+  const decoyDeclarations =
+    "<html><head><meta name=\"description\" content=\"charset=windows-1252\">" +
+    "<!-- <meta charset=\"windows-1252\"> -->" +
+    "<script>const fake = '<meta charset=\"windows-1252\">';</script>" +
+    "</head><body><p>“café”</p></body></html>";
+  assert.equal((await fetchBytes(Buffer.from(decoyDeclarations, "utf8"), "text/html")).content, decoyDeclarations);
+
+  await assert.rejects(
+    fetchBytes(Buffer.from("<html>story</html>", "ascii"), "text/html; charset=x-fanficbinder-invalid"),
+    (error: unknown) =>
+      error instanceof ProxyRequestError &&
+      error.statusCode === 415 &&
+      /unsupported character encoding/i.test(error.message) &&
+      /manual entry/i.test(error.message),
+  );
+
+  await assert.rejects(
+    fetchBytes(cp1252Body, "text/html"),
+    (error: unknown) =>
+      error instanceof ProxyRequestError &&
+      error.statusCode === 415 &&
+      /do not match/i.test(error.message) &&
+      /manual entry/i.test(error.message),
+  );
+
+  await assert.rejects(
+    fetchBytes(new Uint8Array(MAX_RESPONSE_BYTES + 1), "text/html; charset=utf-8"),
+    (error: unknown) => error instanceof ProxyRequestError && error.statusCode === 413,
+  );
+});
+
+test("Windows-1252 generic import preserves exact prose in EPUB and Reader HTML exports", async () => {
+  const sourceUrl = "https://story.example/encoded";
+  const body = Buffer.concat([
+    Buffer.from("<!doctype html><html><head><title>Encoding story</title></head><body><article><p>", "ascii"),
+    Buffer.from([0x93]),
+    Buffer.from("caf", "ascii"),
+    Buffer.from([0xe9, 0x94]),
+    Buffer.from("</p></article></body></html>", "ascii"),
+  ]);
+  const fetched = await fetchReadableContent(sourceUrl, {
+    lookup: async () => [{ address: "8.8.8.8", family: 4 }],
+    request: async () => ({
+      status: 200,
+      data: body,
+      headers: { "content-type": "text/html; charset=windows-1252" },
+    }) as never,
+  });
+  const originalFetch = globalThis.fetch;
+  const originalParser = globalThis.DOMParser;
+  const originalSerializer = globalThis.XMLSerializer;
+  const dom = new JSDOM("", { url: "https://fanficbinder.example" });
+  Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: dom.window.DOMParser });
+  Object.defineProperty(globalThis, "XMLSerializer", { configurable: true, value: dom.window.XMLSerializer });
+
+  try {
+    globalThis.fetch = async (input, init) => {
+      const requestUrl = input instanceof Request
+        ? input.url
+        : new URL(String(input), "https://fanficbinder.example").toString();
+      return createHandler(async () => fetched)(new Request(requestUrl, init));
+    };
+    const imported = await mockFetchUrl(sourceUrl);
+    const contentText = new JSDOM(imported.content).window.document.body.textContent?.replace(/\s+/g, " ").trim();
+    assert.equal(contentText, "“café”");
+
+    const chapters = [{
+      id: "encoded-chapter",
+      title: imported.title,
+      content: imported.content,
+      wordCount: 1,
+      sourceUrl: imported.effectiveUrl,
+    }];
+    const metadata = { title: "Encoding story", author: "Test Author" };
+
+    const readerHtml = createReaderModeHTML(chapters, metadata);
+    const readerText = new JSDOM(readerHtml).window.document.body.textContent?.replace(/\s+/g, " ").trim();
+    assert.ok(readerText?.includes("“café”"));
+
+    const epubBlob = await createEpubBlob(chapters, metadata);
+    const archive = await JSZip.loadAsync(await epubBlob.arrayBuffer());
+    const chapterFile = archive.file("OEBPS/chapter_1.xhtml");
+    assert.ok(chapterFile);
+    const chapterHtml = await chapterFile.async("string");
+    const epubText = new JSDOM(chapterHtml, { contentType: "application/xhtml+xml" }).window.document.body.textContent;
+    assert.ok(epubText?.includes("“café”"));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalParser) Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: originalParser });
+    else delete (globalThis as typeof globalThis & { DOMParser?: typeof DOMParser }).DOMParser;
+    if (originalSerializer) Object.defineProperty(globalThis, "XMLSerializer", { configurable: true, value: originalSerializer });
+    else delete (globalThis as typeof globalThis & { XMLSerializer?: typeof XMLSerializer }).XMLSerializer;
+    dom.window.close();
+  }
 });
 
 test("proxy fetch follows a synthetic redirect and reports the validated final URL", async () => {

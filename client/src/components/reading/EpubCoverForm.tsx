@@ -60,11 +60,13 @@ interface EpubCoverFormProps {
 type StudioImageValidation = { file: File } & (
   { status: "validating" | "failed" } | { status: "ready"; output: PreparedCoverImage }
 );
+type StudioImageCandidate = Extract<StudioImageValidation, { status: "validating" | "failed" }>;
 
 export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormProps = {}) {
   const [book, setBook] = useState<CoverBook>();
   const [image, setImage] = useState<DecodedCoverImage>();
   const [studioImage, setStudioImage] = useState<StudioImageValidation>();
+  const [studioCandidate, setStudioCandidate] = useState<StudioImageCandidate>();
   const [settings, setSettings] = useState(defaultSettings);
   const [preview, setPreview] = useState<{ image: DecodedCoverImage; settings: CoverSettingsOptions; output: PreparedCoverImage }>();
   const [libraryOnly, setLibraryOnly] = useState(false);
@@ -87,8 +89,13 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const errorNotice = useRef<HTMLParagraphElement>(null);
   const downloadUrl = useRef<{ url: string; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);
-  const studioValidation = initialImage && studioImage?.file === initialImage ? studioImage : undefined;
-  const approvedOutput = studioValidation?.status === "ready" ? studioValidation.output : undefined;
+  const latestInitialImage = useRef(initialImage);
+  latestInitialImage.current = initialImage;
+  const studioValidation = initialImage
+    ? studioCandidate?.file === initialImage ? studioCandidate
+      : studioImage?.file === initialImage ? studioImage : undefined
+    : undefined;
+  const approvedOutput = studioImage?.status === "ready" ? studioImage.output : undefined;
   const output = approvedOutput ?? (image && preview?.image === image && preview.settings === settings ? preview.output : undefined);
   const editingLocked = busy === "review" || busy === "export";
   const archiveLocked = busy === "export";
@@ -160,6 +167,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
     bitmap.current = undefined;
     setImage(undefined);
     setStudioImage(undefined);
+    setStudioCandidate(undefined);
     setSettings(defaultSettings);
     setPreview(undefined);
     setPreviewError("");
@@ -181,17 +189,20 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   }
 
   async function chooseBook(file: File) {
-    clearBook(false);
+    request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setBusy("book");
     setInspectingName(file.name);
+    setRejectedBookSelection(false);
     setStatus("Inspecting the EPUB cover…");
+    setError("");
     track("epub_cover_changer_started");
     try {
       const { openCoverBook } = await import("@/lib/epubCoverSession");
       const opened = await openCoverBook(file, controller.signal);
       if (request.current !== controller || controller.signal.aborted) return;
+      resetPicture();
       setBook(opened);
       setStatus("EPUB cover inspection complete.");
     } catch (problem) {
@@ -209,10 +220,9 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
 
   async function chooseImage(file: File, preserveBytes = false) {
     if (!book?.discovery.supported || request.current) return;
-    resetPicture();
     const controller = new AbortController();
     request.current = controller;
-    if (preserveBytes) setStudioImage({ file, status: "validating" });
+    if (preserveBytes) setStudioCandidate({ file, status: "validating" });
     setBusy("image");
     setStatus("Checking and decoding the replacement image…");
     setError("");
@@ -220,10 +230,11 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
       const { decodeCoverImage } = await import("@/lib/coverImage");
       controller.signal.throwIfAborted();
       const decoded = await decodeCoverImage(file, { signal: controller.signal });
-      if (request.current !== controller || controller.signal.aborted) {
+      if (request.current !== controller || controller.signal.aborted || (preserveBytes && latestInitialImage.current !== file)) {
         decoded.close();
         return;
       }
+      resetPicture();
       if (preserveBytes) {
         const output = Object.freeze({ blob: file, width: decoded.width, height: decoded.height, format: decoded.format, bytes: file.size });
         decoded.close();
@@ -236,7 +247,8 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
       if (!preserveBytes) track("epub_cover_image_selected");
     } catch (problem) {
       if (request.current !== controller || controller.signal.aborted) return;
-      if (preserveBytes) setStudioImage({ file, status: "failed" });
+      if (preserveBytes && latestInitialImage.current !== file) return;
+      if (preserveBytes) setStudioCandidate({ file, status: "failed" });
       setStatus("");
       setError(localError(problem, "Choose a supported, non-animated JPEG or PNG image."));
     } finally {
@@ -352,6 +364,15 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
     reviewHeading.current?.focus();
   }
 
+  function cancelBookInspection() {
+    request.current?.abort();
+    request.current = undefined;
+    setBusy(undefined);
+    setInspectingName("");
+    setStatus("EPUB inspection cancelled.");
+    setError("");
+  }
+
   function download() {
     if (!generated) return;
     try {
@@ -379,7 +400,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
         <Button ref={bookPicker} type="button" variant="outline" className="min-h-11" onClick={() => bookControl.current?.click()} disabled={archiveLocked} aria-describedby="cover-epub-hint">
           <FileArchive aria-hidden="true" /> Choose EPUB file
         </Button>
-        {(book || busy === "book") && <Button type="button" variant="ghost" className="min-h-11" onClick={() => clearBook()} disabled={archiveLocked}>{book ? "Clear EPUB" : "Cancel reading"}</Button>}
+        {(book || busy === "book") && <Button type="button" variant="ghost" className="min-h-11" onClick={busy === "book" ? cancelBookInspection : () => clearBook()} disabled={archiveLocked}>{busy === "book" ? "Cancel reading" : "Clear EPUB"}</Button>}
       </div>
       <p id="cover-epub-hint" className="text-sm text-muted-foreground">Choose or drop one EPUB up to 64 MiB.</p>
       {book && <p dir="auto" className="text-sm [overflow-wrap:anywhere]">{book.file.name}</p>}
@@ -395,7 +416,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
       </p>
     </div>
     <p role="status" className={status ? "text-sm text-muted-foreground" : "sr-only"}>{status}</p>
-    {(!book || (!image && !review)) && notice}
+    {notice}
     {initialImage && book?.discovery.supported && studioValidation?.status === "failed" && !busy && <Button type="button" variant="outline" className="min-h-11" onClick={() => void chooseImage(initialImage, true)}>Retry cover validation</Button>}
 
     {book && <section className="space-y-5" aria-labelledby="cover-work-heading">
@@ -486,14 +507,12 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
           {!initialImage && <Button type="button" variant="outline" className="min-h-11" onClick={() => { discardExport(); setSettings({ ...defaultSettings }); setPreview(undefined); setError(""); setPreviewError(""); setStatus("Image adjustments reset."); }}>Reset adjustments</Button>}
         </div>
       </fieldset>}
-      {image && !review && notice}
       {previewError && <p role="alert" className="text-sm text-destructive">{previewError}</p>}
       {review && <section aria-labelledby="cover-review-heading" className="space-y-3 rounded-lg border border-border bg-background/70 p-4">
         <h3 ref={reviewHeading} tabIndex={-1} id="cover-review-heading" className="font-serif text-xl font-bold focus:outline-none">Review cover change</h3>
         <dl className="space-y-2 text-sm">
           {review.summary.map(({ label, detail }) => <div key={label}><dt className="font-semibold">{label}</dt><dd className="text-muted-foreground">{detail}</dd></div>)}
         </dl>
-        {notice}
         <div className="flex flex-wrap gap-2">
           {generated ? <Button type="button" className="min-h-11" onClick={download}><Download aria-hidden="true" /> Download updated EPUB</Button>
             : <Button type="button" className="min-h-11" onClick={() => void generate()} disabled={Boolean(busy)}>{busy === "export" ? "Generating EPUB…" : "Generate updated EPUB"}</Button>}

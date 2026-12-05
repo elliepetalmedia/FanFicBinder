@@ -83,7 +83,10 @@ export interface ResolvedTarget {
 
 export type LookupResult = { address: string; family: number };
 export type LookupAll = (hostname: string, options: { all: true }) => Promise<LookupResult[]>;
-export type ProxyUpstreamRequest = (url: string, config: AxiosRequestConfig) => Promise<AxiosResponse<string>>;
+export type ProxyUpstreamRequest = (
+  url: string,
+  config: AxiosRequestConfig,
+) => Promise<AxiosResponse<ArrayBuffer | Uint8Array | string>>;
 
 export interface ProxyFetchDependencies {
   lookup?: LookupAll;
@@ -195,13 +198,194 @@ export function isReadableContentType(contentType: string): boolean {
   return mimeType === "text/html" || mimeType === "application/xhtml+xml" || mimeType === "text/plain";
 }
 
+function responseBytes(data: unknown): Uint8Array {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (typeof data === "string") {
+    if (Buffer.byteLength(data, "utf8") > MAX_RESPONSE_BYTES) {
+      throw new ProxyRequestError(413, "The source page is too large to import.");
+    }
+    return Buffer.from(data, "utf8");
+  }
+  throw new ProxyRequestError(502, "The source site returned an unreadable response.");
+}
+
+function charsetParameter(value: string): string | undefined {
+  const match = /(?:^|;)\s*charset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s]*))/i.exec(value);
+  return match?.[1] ?? match?.[2] ?? match?.[3];
+}
+
+function htmlTagEnd(source: string, start: number): number {
+  let quote = "";
+  for (let index = start + 1; index < source.length; index += 1) {
+    const character = source[index];
+    if (quote) {
+      if (character === quote) quote = "";
+    } else if (character === "\"" || character === "'") {
+      quote = character;
+    } else if (character === ">") {
+      return index;
+    }
+  }
+  return -1;
+}
+
+function htmlTagAttributes(tag: string): Map<string, string> {
+  const attributes = new Map<string, string>();
+  const tagName = /^<[A-Za-z][A-Za-z0-9:-]*/.exec(tag)?.[0].length ?? 1;
+  let index = tagName;
+  while (index < tag.length - 1) {
+    while (/\s|\//.test(tag[index] ?? "")) index += 1;
+    const nameStart = index;
+    while (index < tag.length && !/[\s=/>]/.test(tag[index] ?? "")) index += 1;
+    if (index === nameStart) {
+      index += 1;
+      continue;
+    }
+    const name = tag.slice(nameStart, index).toLowerCase();
+    while (/\s/.test(tag[index] ?? "")) index += 1;
+    let value = "";
+    if (tag[index] === "=") {
+      index += 1;
+      while (/\s/.test(tag[index] ?? "")) index += 1;
+      const quote = tag[index] === "\"" || tag[index] === "'" ? tag[index] : "";
+      if (quote) {
+        index += 1;
+        const valueStart = index;
+        while (index < tag.length && tag[index] !== quote) index += 1;
+        value = tag.slice(valueStart, index);
+        if (tag[index] === quote) index += 1;
+      } else {
+        const valueStart = index;
+        while (index < tag.length && !/[\s>]/.test(tag[index] ?? "")) index += 1;
+        value = tag.slice(valueStart, index);
+      }
+    }
+    if (!attributes.has(name)) attributes.set(name, value);
+  }
+  return attributes;
+}
+
+function htmlMetaTags(sample: string): string[] {
+  const tags: string[] = [];
+  const rawTextElements = new Set(["script", "style", "textarea", "title"]);
+  let index = 0;
+  while (index < sample.length) {
+    const start = sample.indexOf("<", index);
+    if (start < 0) break;
+    if (sample.startsWith("<!--", start)) {
+      const commentEnd = sample.indexOf("-->", start + 4);
+      index = commentEnd < 0 ? sample.length : commentEnd + 3;
+      continue;
+    }
+    const tagMatch = /^<([A-Za-z][A-Za-z0-9:-]*)(?=[\s/>])/i.exec(sample.slice(start));
+    if (!tagMatch) {
+      index = start + 1;
+      continue;
+    }
+    const tagName = tagMatch[1].toLowerCase();
+    const end = htmlTagEnd(sample, start);
+    if (end < 0) break;
+    if (tagName === "meta") tags.push(sample.slice(start, end + 1));
+    index = end + 1;
+
+    if (rawTextElements.has(tagName)) {
+      const closingTag = new RegExp("</\\s*" + tagName + "\\b", "ig");
+      closingTag.lastIndex = index;
+      const closingMatch = closingTag.exec(sample);
+      if (!closingMatch) break;
+      const closingEnd = htmlTagEnd(sample, closingMatch.index);
+      if (closingEnd < 0) break;
+      index = closingEnd + 1;
+    }
+  }
+  return tags;
+}
+
+function htmlDeclaredCharset(bytes: Uint8Array): string | undefined {
+  const sample = new TextDecoder("windows-1252").decode(bytes.subarray(0, 1024));
+  const xmlEncoding = /^\s*<\?xml\b[^?]*\bencoding\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s?]+))/i.exec(sample);
+  if (xmlEncoding) return xmlEncoding[1] ?? xmlEncoding[2] ?? xmlEncoding[3];
+
+  for (const tag of htmlMetaTags(sample)) {
+    const attributes = htmlTagAttributes(tag);
+    if (attributes.has("charset")) return attributes.get("charset");
+    if (attributes.get("http-equiv")?.trim().toLowerCase() === "content-type") {
+      const declared = attributes.get("content");
+      if (declared !== undefined) {
+        const charset = charsetParameter(declared);
+        if (charset !== undefined) return charset;
+      }
+    }
+  }
+  return undefined;
+}
+
+function decodeReadableContent(bytes: Uint8Array, contentType: string): string {
+  let payload = bytes;
+  let charset = charsetParameter(contentType);
+  const mimeType = contentType.split(";", 1)[0].trim().toLowerCase();
+  const isHtml = mimeType === "text/html" || mimeType === "application/xhtml+xml";
+
+  if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0xfe && bytes[3] === 0xff) {
+    charset = "utf-32be";
+    payload = bytes.subarray(4);
+  } else if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xfe && bytes[2] === 0x00 && bytes[3] === 0x00) {
+    charset = "utf-32le";
+    payload = bytes.subarray(4);
+  } else if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    charset = "utf-8";
+    payload = bytes.subarray(3);
+  } else if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    charset = "utf-16be";
+    payload = bytes.subarray(2);
+  } else if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    charset = "utf-16le";
+    payload = bytes.subarray(2);
+  } else if (!charset && isHtml) {
+    charset = htmlDeclaredCharset(bytes);
+  }
+
+  const selectedCharset = charset === undefined ? "utf-8" : charset.trim();
+  if (!selectedCharset) {
+    throw new ProxyRequestError(
+      415,
+      "The source page declares an empty character encoding. Use Manual Entry for this page instead.",
+      "permanent",
+    );
+  }
+  let decoder: TextDecoder;
+  try {
+    decoder = new TextDecoder(selectedCharset, { fatal: true });
+  } catch {
+    const displayCharset = /^[A-Za-z0-9._-]{1,40}$/.test(selectedCharset) ? selectedCharset : "unknown";
+    throw new ProxyRequestError(
+      415,
+      "The source page uses an unsupported character encoding (" +
+        displayCharset +
+        "). Use Manual Entry for this page instead.",
+      "permanent",
+    );
+  }
+  try {
+    return decoder.decode(payload);
+  } catch {
+    throw new ProxyRequestError(
+      415,
+      "The source page contains bytes that do not match its declared or detected character encoding. Use Manual Entry for this page instead.",
+      "permanent",
+    );
+  }
+}
+
 export async function fetchReadableContent(
   initialUrl: string,
   dependencies: ProxyFetchDependencies = {},
 ): Promise<ProxyFetchResult> {
   const now = dependencies.now ?? Date.now;
   const lookup = dependencies.lookup ?? dns.lookup;
-  const request: ProxyUpstreamRequest = dependencies.request ?? ((url, config) => axios.get<string>(url, config));
+  const request: ProxyUpstreamRequest = dependencies.request ?? ((url, config) => axios.get<ArrayBuffer>(url, config));
   const deadline = now() + TOTAL_FETCH_TIMEOUT_MS;
   let target = await resolveAllowedTarget(initialUrl, lookup, deadline);
   const userAgent = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
@@ -222,7 +406,7 @@ export async function fetchReadableContent(
       maxRedirects: 0,
       maxContentLength: MAX_RESPONSE_BYTES,
       maxBodyLength: MAX_RESPONSE_BYTES,
-      responseType: "text",
+      responseType: "arraybuffer",
       transformResponse: [(data) => data],
       validateStatus: () => true,
       proxy: false,
@@ -288,10 +472,11 @@ export async function fetchReadableContent(
     if (!isReadableContentType(contentType)) {
       throw new ProxyRequestError(415, "The source URL did not return an HTML or plain-text page.");
     }
-    if (Buffer.byteLength(response.data, "utf8") > MAX_RESPONSE_BYTES) {
+    const bytes = responseBytes(response.data);
+    if (bytes.byteLength > MAX_RESPONSE_BYTES) {
       throw new ProxyRequestError(413, "The source page is too large to import.");
     }
-    return { content: response.data, effectiveUrl: target.url.toString() };
+    return { content: decodeReadableContent(bytes, contentType), effectiveUrl: target.url.toString() };
   }
   throw new ProxyRequestError(502, "The source site redirected too many times.");
 }

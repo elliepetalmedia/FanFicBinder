@@ -22,7 +22,7 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
     confirm: () => true,
   });
   const globals = {
-    React, window, document, navigator: window.navigator, history: window.history, location: window.location,
+    React, window, document, navigator: window.navigator, history: window.history, location: window.location, localStorage: window.localStorage,
     Element: window.Element, HTMLElement: window.HTMLElement, HTMLAnchorElement: window.HTMLAnchorElement,
     HTMLInputElement: window.HTMLInputElement,
     Node: window.Node, NodeFilter: window.NodeFilter, CustomEvent: window.CustomEvent, Event: window.Event,
@@ -44,6 +44,8 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   const { act, createElement } = React;
   const { createRoot } = await import("react-dom/client");
   const { default: Home } = await import("../client/src/pages/Home");
+  const { DisclosureBanner } = await import("../client/src/components/public/DisclosureBanner");
+  const binderWithBanner = () => createElement(React.Fragment, null, createElement(DisclosureBanner), createElement(Home));
   const { loadBinderSnapshot } = await import("../client/src/lib/persistence/binderStore");
   const container = document.querySelector("main")!;
   let root = createRoot(container);
@@ -88,14 +90,14 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
     assert.equal(requests[index].source, expectedUrl);
     return requests[index];
   };
-  const reply = (item: typeof requests[number], html: string, status = 200) => act(async () => {
-    item.reply(new Response(html, { status, headers: { "content-type": status === 200 ? "text/html" : "application/json", "x-source-url": item.source } }));
+  const reply = (item: typeof requests[number], html: string, status = 200, effectiveUrl = item.source) => act(async () => {
+    item.reply(new Response(html, { status, headers: { "content-type": status === 200 ? "text/html" : "application/json", "x-source-url": effectiveUrl } }));
   });
   const ready = () => document.body.textContent!.includes("Binder saved on this device");
   const queue = () => Array.from(document.querySelectorAll("h3"), (element) => element.textContent).filter((title) =>
     ["Chapter One", "Chapter Two", "Chapter Three", "Accepted Fetch", "Manual Chapter"].includes(title ?? ""));
 
-  await act(async () => root.render(createElement(Home)));
+  await act(async () => root.render(binderWithBanner()));
   await until(ready, "Binder should load");
   await field("url-input", "https://user:secret@example.test/rejected");
   assert.equal((Array.from(document.querySelectorAll("button")).find((button) => button.textContent?.includes("Fetch Chapter")))?.disabled, true);
@@ -116,7 +118,15 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
     <div class="userstuff"><p>${prose[i]}</p>${i === 1
       ? '<img src="https://images.example.test/synthetic.png" srcset="https://images.example.test/synthetic-large.png 2x" alt="Illustration">'
       : ""}</div></div></div>`);
-  const indexHtml = shell(`<ol class="chapter index group">${ids.map((id, i) => `<li><a href="${work}/chapters/${id}">${names[i]}</a></li>`).join("")}</ol>`);
+  const indexHtml = chapterHtml(0)
+    .replace('<main><div id="workskin">', `<main><div class="work">
+      <ul class="work navigation actions">
+        <li class="chapter next"><a href="${work}/chapters/222#workskin">Chapitre suivant</a></li>
+        <li class="chapter"><ul id="chapter_index"><li><form><select id="selected_id">
+          ${ids.map((id, i) => `<option value="${id}"${i === 0 ? " selected" : ""}>${i + 1}. ${names[i]}</option>`).join("")}
+        </select></form></li></ul></li>
+      </ul><div id="work-skin"><div id="workskin">`)
+    .replace('</main>', '</div></div></main>');
 
   await field("url-input", work);
   await click("Detect AO3 Chapters");
@@ -135,12 +145,12 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   await reply(stopped, "<title>Old Chapter</title><article><p>Old response.</p></article>");
   assert.equal(document.body.textContent!.includes("Fetching chapter…"), true);
   await field("url-input", work);
-  await reply(active, "<title>Accepted Fetch</title><article><p>Accepted generic text.</p></article>");
+  await reply(active, "<title>Accepted Fetch</title><article><p>Accepted generic text. “Café déjà vu.”</p></article>");
   await until(() => queue()[0] === "Accepted Fetch", "Generic chapter accepted");
   assert.equal((document.getElementById("url-input") as HTMLInputElement).value, work);
 
   await click("Detect AO3 Chapters");
-  await reply(await request(3, work), indexHtml);
+  await reply(await request(3, work), indexHtml, 200, work + "/chapters/111");
   await until(() => document.body.textContent!.includes("Import All 3 Chapters"), "AO3 manifest displayed");
   await click("Use Title & Authors");
   await click("Import All 3 Chapters");
@@ -155,7 +165,7 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   mounted = false;
   root = createRoot(container);
   mounted = true;
-  await act(async () => root.render(createElement(Home)));
+  await act(async () => root.render(binderWithBanner()));
   await until(() => ready() && document.body.textContent!.includes("Resume AO3 Import"), "Interrupted work is restored");
   assert.equal(events.length, 3, "Restore should not count as adding chapters");
   await click("Resume AO3 Import");
@@ -169,8 +179,11 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   const dialog = document.querySelector('[role="dialog"]');
   assert.equal(document.getElementById(dialog?.getAttribute("aria-describedby") ?? "")?.textContent, "Enter a title and paste or type the chapter text.");
   await field("chapter-title", "Manual Chapter");
-  await field("chapter-content", "Manual plain text");
+  await field("chapter-content", "Manual plain text 你好世界.");
   await click("Save Chapter");
+  await until(() => queue().includes("Manual Chapter"), "The manual chapter is counted and added");
+  const manualChapter = [...document.querySelectorAll("h3")].find(({ textContent }) => textContent === "Manual Chapter");
+  assert.match(manualChapter?.parentElement?.textContent ?? "", /About 5 words/);
   await click("Download EPUB");
   await until(() => downloads.length === 1, "EPUB download requested");
   await click("Reader Mode");
@@ -191,7 +204,7 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
     const document = await xml(packagePath.replace(/[^/]+$/, path));
     return document.getElementsByTagName("p")[0].textContent;
   }));
-  assert.deepEqual(spineTexts, ["Accepted generic text.", ...prose, "Manual plain text"]);
+  assert.deepEqual(spineTexts, ["Accepted generic text. “Café déjà vu.”", ...prose, "Manual plain text 你好世界."]);
   assert.deepEqual(Array.from(opf.getElementsByTagNameNS("http://purl.org/dc/elements/1.1/", "creator"), (node) => node.textContent),
     ["Example A", "Example B"]);
   const html = new window.DOMParser().parseFromString(await downloads[1].blob.text(), "text/html");
@@ -245,7 +258,7 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   root = createRoot(container);
   mounted = true;
   db.controls.failRead = true;
-  await act(async () => root.render(createElement(Home)));
+  await act(async () => root.render(binderWithBanner()));
   await until(() => document.body.textContent!.includes("Test read failed"), "Read failure should pause autosave");
   const writesAfterClear = db.controls.writes;
   await field("book-title", "Metadata Only After Read Failure");
@@ -276,9 +289,192 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   window.history.replaceState(null, "", "/");
   root = createRoot(container);
   mounted = true;
-  await act(async () => root.render(createElement(Home)));
+  await act(async () => root.render(binderWithBanner()));
   await until(ready, "Metadata-only draft restored on reload");
   assert.equal((document.getElementById("book-title") as HTMLInputElement).value, "Last Rapid Edit");
+
+  const privacy = document.querySelector<HTMLAnchorElement>(".fixed a[href='/privacy/']");
+  assert.ok(privacy);
+  db.controls.writeGate = new Promise((resolve) => { finishWrite = resolve; });
+  await field("author-name", "Pending banner navigation");
+  await act(async () => privacy.click());
+  assert.equal(window.location.pathname, "/", "The global disclosure link must wait for a pending save");
+  await act(async () => finishWrite());
+  await until(() => window.location.pathname === "/privacy/", "Banner navigation continues after save");
+  await act(async () => window.history.replaceState(null, "", "/"));
+  db.controls.failWrite = true;
+  await field("book-title", "Retain this unpublished draft");
+  await until(() => document.body.textContent!.includes("Autosave paused"), "Failed write pauses autosave");
+  let confirmationCount = 0;
+  window.confirm = () => ++confirmationCount > 1;
+  let modifiedPrevented: boolean | undefined;
+  const stopJSDOMNavigation = (event: MouseEvent) => {
+    modifiedPrevented = event.defaultPrevented;
+    event.preventDefault();
+  };
+  privacy.addEventListener("click", stopJSDOMNavigation, { once: true });
+  await act(async () => privacy.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true })));
+  assert.equal(modifiedPrevented, false);
+  assert.equal(confirmationCount, 0, "Modified clicks must remain normal");
+  await act(async () => privacy.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 })));
+  assert.equal(window.location.pathname, "/", "Canceling the keyboard-generated click stays on the binder");
+  assert.equal((document.getElementById("book-title") as HTMLInputElement).value, "Retain this unpublished draft");
+  await act(async () => privacy.click());
+  await until(() => window.location.pathname === "/privacy/", "Confirming leaves after the failed save");
+  assert.equal(confirmationCount, 2);
+
+  await act(async () => root.unmount());
+  mounted = false;
+  window.history.replaceState(null, "", "/");
+  db.controls.failWrite = false;
+  const loadedBeforeCheckpoints = await loadBinderSnapshot();
+  assert.ok(loadedBeforeCheckpoints.ok && loadedBeforeCheckpoints.snapshot);
+  const oldUrl = "https://archiveofourown.org/works/77";
+  const chapterRef = (id: string, order: number) => ({ id, url: oldUrl + "/chapters/" + id, title: "Old " + id, order });
+  const retryAt = String(now + 300_000);
+  const priorWork = {
+    runId: "ao3-checkpoint",
+    workUrl: oldUrl,
+    manifest: {
+      metadata: { workId: "77", sourceUrl: oldUrl, author: "Test Author", title: "Old Test Work" },
+      chapters: [chapterRef("711", 1), chapterRef("722", 2)],
+    },
+    status: "in-progress",
+    removedChapterIds: ["711"],
+    retryAfter: { chapterId: "722", at: retryAt },
+  } as const;
+  const priorSequence = {
+    runId: "generic-checkpoint",
+    pendingUrl: "https://sequence.example/part/2",
+    visitedUrls: ["https://sequence.example/part/1"],
+    chaptersFetched: 1,
+    retryAfterAt: retryAt,
+  };
+  db.setRecord({
+    ...loadedBeforeCheckpoints.snapshot, ao3Import: priorWork, sequence: priorSequence,
+    chapters: [{ id: "kept", title: "Chapter to Keep", content: "<p>你好世界</p>", language: "zh", wordCount: 1 }],
+  });
+  root = createRoot(container);
+  mounted = true;
+  await act(async () => root.render(binderWithBanner()));
+  await until(ready, "Both paused runs restore");
+  const restoredCjk = [...document.querySelectorAll("h3")].find(({ textContent }) => textContent === "Chapter to Keep");
+  assert.match(restoredCjk?.parentElement?.textContent ?? "", /About 2 words/, "Legacy whitespace count is recomputed on restore");
+  const interrupted = () => [...document.querySelectorAll("section[aria-label^='Interrupted']")];
+  assert.equal(interrupted().length, 2);
+  assert.ok(interrupted().every((panel) => panel.textContent?.includes("Resume at or after")));
+  assert.ok(interrupted().every((panel) => !panel.textContent?.includes("Invalid Date")));
+  const beforeEarlyResume = requests.length;
+  await click("Resume AO3 Import");
+  await until(() => interrupted().length === 2, "AO3 pauses before its saved deadline");
+  await click("Resume Chapter Sequence");
+  await until(() => interrupted().length === 2, "Sequence pauses before its saved deadline");
+  assert.equal(requests.length, beforeEarlyResume, "Neither resume path requests a chapter early");
+
+  const replacements: string[] = [];
+  window.confirm = (message) => { replacements.push(message); return false; };
+  await field("url-input", "https://sequence.example/replacement");
+  await act(async () => document.getElementById("multi-chapter")!.click());
+  const sequenceFetch = [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("Start Chapter Fetch Sequence"));
+  assert.ok(sequenceFetch, "Sequence mode exposes its fetch control");
+  await act(async () => sequenceFetch.click());
+  assert.equal(requests.length, beforeEarlyResume);
+  await field("url-input", work + "/chapters/333");
+  await click("Detect AO3 Chapters");
+  await until(() => !document.body.textContent!.includes("Detecting AO3 chapters"), "A restored host deadline does not leave detection waiting");
+  assert.equal(requests.length, beforeEarlyResume);
+  now = Number(retryAt) + 20_000;
+  await click("Detect AO3 Chapters");
+  await reply(await request(beforeEarlyResume, work), indexHtml, 200, work + "/chapters/111");
+  await until(() => document.body.textContent!.includes("Import All 3 Chapters"), "Preview uses the work-header selector");
+  await click("Import All 3 Chapters");
+  assert.equal(requests.length, beforeEarlyResume + 1);
+  assert.deepEqual(replacements.map((message) => message.split("?")[0]), ["Replace the paused chapter sequence", "Replace the paused AO3 import"]);
+  const stillSaved = await loadBinderSnapshot();
+  assert.ok(stillSaved.ok);
+  assert.deepEqual(stillSaved.snapshot?.ao3Import?.removedChapterIds, [...priorWork.removedChapterIds]);
+  assert.deepEqual(stillSaved.snapshot?.ao3Import?.retryAfter, priorWork.retryAfter);
+  assert.equal(stillSaved.snapshot?.ao3Import?.workUrl, priorWork.workUrl);
+  assert.deepEqual(stillSaved.snapshot?.sequence, priorSequence);
+  assert.deepEqual(stillSaved.snapshot?.chapters.map(({ title }) => title), ["Chapter to Keep"]);
+
+  now = Number(retryAt) + 20_000;
+  await click("Resume AO3 Import");
+  const allowedWork = await request(beforeEarlyResume + 1, oldUrl + "/chapters/722");
+  await reply(allowedWork, chapterHtml(1).replace("/works/42/chapters/222", "/works/77/chapters/722").replace(/Chapter Two/g, "Ready after AO3 deadline"));
+  await until(() => interrupted().length === 1 && document.body.textContent!.includes("Ready after AO3 deadline"), "An elapsed AO3 deadline permits resume");
+  await click("Resume Chapter Sequence");
+  await reply(await request(beforeEarlyResume + 2, priorSequence.pendingUrl), "<title>Ready after sequence deadline</title><article><p>Recovered sequence text.</p></article>");
+  await until(() => interrupted().length === 0 && document.body.textContent!.includes("Ready after sequence deadline"), "An elapsed generic deadline permits resume");
+
+  await act(async () => root.unmount());
+  mounted = false;
+  const snapshotBeforeCover = await loadBinderSnapshot();
+  assert.ok(snapshotBeforeCover.ok && snapshotBeforeCover.snapshot);
+  const { createEpub3InspectorFixture } = await import("./fixtures/epubInspectorFixtures");
+  const fixture = await JSZip.loadAsync(await createEpub3InspectorFixture());
+  const coverBytes = await fixture.file("OPS/Images/cover.png")!.async("arraybuffer");
+  const cover = { data: coverBytes, mimeType: "image/png", metadataStripped: true as const };
+  db.setRecord({ ...snapshotBeforeCover.snapshot, cover });
+  const decodeUnavailable = { value: true };
+  const decoderDescriptor = Object.getOwnPropertyDescriptor(globalThis, "createImageBitmap");
+  Object.defineProperty(globalThis, "createImageBitmap", { configurable: true, value: async () => {
+    if (decodeUnavailable.value) throw new Error("Temporary decoder failure");
+    return { width: 80, height: 120, close() {} };
+  } });
+  t.after(() => {
+    if (decoderDescriptor) Object.defineProperty(globalThis, "createImageBitmap", decoderDescriptor);
+    else Reflect.deleteProperty(globalThis, "createImageBitmap");
+  });
+  root = createRoot(container);
+  mounted = true;
+  await act(async () => root.render(binderWithBanner()));
+  await until(ready, "Draft loads despite failed image decoding");
+  assert.match(document.body.textContent ?? "", /saved cover could not be opened/i);
+  assert.equal(document.querySelector('img[alt="Book Cover"]'), null);
+  await field("book-title", "Edit while cover unavailable");
+  await until(ready, "Unrelated title edit saves");
+  const withUnreadableCover = await loadBinderSnapshot();
+  assert.ok(withUnreadableCover.ok);
+  assert.deepEqual(withUnreadableCover.snapshot?.cover, cover);
+  assert.equal(withUnreadableCover.snapshot?.bookTitle, "Edit while cover unavailable");
+  const beforeCoverlessDownload = downloads.length;
+  await click("Download EPUB");
+  await until(() => downloads.length === beforeCoverlessDownload + 1, "An unavailable cover can be omitted from EPUB output");
+  const withoutPreview = await JSZip.loadAsync(await downloads.at(-1)!.blob.arrayBuffer());
+  const withoutPreviewContainer = new DOMParser().parseFromString(await withoutPreview.file("META-INF/container.xml")!.async("string"), "application/xml");
+  const withoutPreviewOpf = withoutPreviewContainer.getElementsByTagName("rootfile")[0].getAttribute("full-path")!;
+  const withoutPreviewPackage = new DOMParser().parseFromString(await withoutPreview.file(withoutPreviewOpf)!.async("string"), "application/xml");
+  assert.equal([...withoutPreviewPackage.getElementsByTagName("item")].some((entry) => entry.getAttribute("properties") === "cover-image"), false);
+
+  await act(async () => root.unmount());
+  mounted = false;
+  decodeUnavailable.value = false;
+  root = createRoot(container);
+  mounted = true;
+  await act(async () => root.render(binderWithBanner()));
+  await until(ready, "Saved cover can recover on reload");
+  assert.ok(document.querySelector('img[alt="Book Cover"]'));
+  assert.equal((document.getElementById("book-title") as HTMLInputElement).value, "Edit while cover unavailable");
+  await click("Remove cover");
+  await until(ready, "Explicit removal persists");
+  const noCover = await loadBinderSnapshot();
+  assert.ok(noCover.ok);
+  assert.equal(noCover.snapshot?.cover, null);
+
+  await act(async () => root.unmount());
+  mounted = false;
+  db.setRecord({ ...noCover.snapshot, sequence: { ...priorSequence, retryAfterAt: "9999999999999999999999" } });
+  root = createRoot(container);
+  mounted = true;
+  await act(async () => root.render(binderWithBanner()));
+  await until(ready, "Draft with an out-of-range retry date restores");
+  assert.match(document.body.textContent ?? "", /wait that cannot be displayed/);
+  assert.doesNotMatch(document.body.textContent ?? "", /Invalid Date/);
+  const beforeUnrenderableDeadline = requests.length;
+  await click("Resume Chapter Sequence");
+  await until(() => interrupted().length === 1, "An out-of-range deadline still pauses resume");
+  assert.equal(requests.length, beforeUnrenderableDeadline);
 
   const evidenceDirectory = process.env.FANFICBINDER_AUDIT_OUTPUT;
   if (evidenceDirectory) {

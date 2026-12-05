@@ -21,10 +21,19 @@ function cleanXmlText(value: string): string {
 
 const XHTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
+function replaceImageWithText(image: Element, text: string): void {
+  const replacement = image.ownerDocument.createElementNS(XHTML_NAMESPACE, "span");
+  const id = image.getAttribute("id");
+  if (id) replacement.setAttribute("id", id);
+  replacement.textContent = text;
+  image.replaceWith(replacement);
+}
+
 function normalizeChapterLinks(body: Element, sourceUrl?: string): void {
   for (const anchor of Array.from(body.getElementsByTagNameNS(XHTML_NAMESPACE, "a"))) {
     const href = anchor.getAttribute("href")?.trim();
     if (!href) continue;
+    if (href.startsWith("#")) continue;
     try {
       const target = new URL(href, sourceUrl);
       if (["http:", "https:", "mailto:", "tel:"].includes(target.protocol)) {
@@ -34,13 +43,17 @@ function normalizeChapterLinks(body: Element, sourceUrl?: string): void {
     } catch {
       // Relative links need a known source URL; the original ID or file is not in the archive.
     }
+    if (anchor.hasAttribute("id")) {
+      anchor.removeAttribute("href");
+      continue;
+    }
     anchor.replaceWith(...Array.from(anchor.childNodes));
   }
 }
 
-function sanitizeXhtmlContent(content: string, sourceUrl?: string): string {
+function sanitizeXhtmlContent(content: string, sourceUrl?: string, fragmentPrefix?: string): string {
   const cleanContent = removeInvalidXmlCharacters(content);
-  const safeContent = sanitizeContent(cleanContent, sourceUrl);
+  const safeContent = sanitizeContent(cleanContent, sourceUrl, { fragmentPrefix });
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") return safeContent;
 
   try {
@@ -57,7 +70,7 @@ function sanitizeXhtmlContent(content: string, sourceUrl?: string): string {
       const imageUrl = image.getAttribute("src")?.trim() ?? "";
       const altText = image.getAttribute("alt")?.trim() || "Image unavailable";
       if (!imageUrl) {
-        image.replaceWith(document.createTextNode(altText));
+        replaceImageWithText(image, altText);
         continue;
       }
       if (/^data:/i.test(imageUrl)) {
@@ -65,15 +78,17 @@ function sanitizeXhtmlContent(content: string, sourceUrl?: string): string {
         continue;
       }
       if (!/^https?:/i.test(imageUrl)) {
-        image.replaceWith(document.createTextNode(altText));
+        replaceImageWithText(image, altText);
         continue;
       }
       if (image.closest("a")) {
-        image.replaceWith(document.createTextNode(altText));
+        replaceImageWithText(image, altText);
         continue;
       }
       const link = document.createElementNS(XHTML_NAMESPACE, "a");
       link.setAttribute("href", imageUrl);
+      const id = image.getAttribute("id");
+      if (id) link.setAttribute("id", id);
       link.textContent = image.getAttribute("alt")?.trim() || "Open external image";
       image.replaceWith(link);
     }
@@ -142,7 +157,7 @@ export async function createEpubBlob(
 
     chapters.forEach((chapter, index) => {
       const filename = `chapter_${index + 1}.xhtml`;
-      const safeContent = sanitizeXhtmlContent(chapter.content, chapter.sourceUrl);
+      const safeContent = sanitizeXhtmlContent(chapter.content, chapter.sourceUrl, `chapter-${index + 1}-`);
       const safeTitle = cleanXmlText(getChapterTitle(chapter, index));
       const chapterLanguage = normalizeLanguageTag(chapter.language) ?? language;
 

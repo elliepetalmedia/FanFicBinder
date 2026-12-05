@@ -101,6 +101,26 @@ export function countEpubWords(text: string, language?: string): number {
   return countWordSegment(text, language, createWordSegmenter(language));
 }
 
+/** Count a complete text while keeping ICU work bounded and yielding between slices. */
+export async function countBoundedUnicodeWords(
+  text: string,
+  language?: string,
+  check: () => void = () => {},
+): Promise<number | null> {
+  const segmenter = createWordSegmenter(language);
+  let count = 0;
+  for (let offset = 0; offset < text.length;) {
+    check();
+    const end = nextWordSegmentEnd(text, offset);
+    if (end === null) return null;
+    count += countWordSegment(text.slice(offset, end), language, segmenter);
+    offset = end;
+    await yieldToBrowser();
+    check();
+  }
+  return count;
+}
+
 function createWordSegmenter(language?: string): WordSegmenter | undefined {
   const Segmenter = (Intl as typeof Intl & { Segmenter?: WordSegmenterConstructor }).Segmenter;
   if (!Segmenter) return undefined;
@@ -177,18 +197,7 @@ async function countEpubDocumentWords(
   language: string | undefined,
   options: EpubContentOptions,
 ): Promise<number | null> {
-  const segmenter = createWordSegmenter(language);
-  let count = 0;
-  for (let offset = 0; offset < text.length;) {
-    checkInspection(options);
-    const end = nextWordSegmentEnd(text, offset);
-    if (end === null) return null;
-    count += countWordSegment(text.slice(offset, end), language, segmenter);
-    offset = end;
-    await yieldToBrowser();
-    checkInspection(options);
-  }
-  return count;
+  return countBoundedUnicodeWords(text, language, () => checkInspection(options));
 }
 
 function decodeXmlForPreflight(bytes: Uint8Array): string {

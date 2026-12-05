@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import test, { after } from "node:test";
 import { createReaderModeHTML } from "../client/src/lib/exporters/readerHtml";
+import { countChapterWordsAsync } from "../client/src/lib/chapter";
 
 const { window } = new JSDOM();
 Object.assign(globalThis, { DOMParser: window.DOMParser, XMLSerializer: window.XMLSerializer });
@@ -55,4 +56,49 @@ test("Reader HTML resolves ordinary relative links from the source document URL"
   }], { title: "Story", author: "Author" });
   const document = new JSDOM(html).window.document;
   assert.equal(document.querySelector("article a")?.getAttribute("href"), "https://stories.example/redirected/notes.html?part=1");
+});
+
+test("Reader HTML preserves only surviving local fragments and removes visually hidden prose", async () => {
+  const sharedContent = '<p>Visible prose <span style="opacity: 0.5">faint but visible</span>.</p>' +
+    '<p hidden id="hidden-note">Hidden attribute text.</p>' +
+    '<p style="display: none" id="display-none">Display none text.</p>' +
+    '<p style="visibility: collapse" id="collapsed">Collapsed text.</p>' +
+    '<p style="content-visibility: hidden" id="content-hidden">Content hidden text.</p>' +
+    '<p style="opacity: 0 !important" id="transparent">Transparent text.</p>' +
+    '<p aria-hidden="true">Accessibility-only attribute, still visible.</p>' +
+    '<style>p { background-image: url(https://evil.example/remote.css) }</style>' +
+    '<p><a id="fnref" href="#note">[1]</a> <a href="#missing">Missing target</a></p>' +
+    '<p id="note">Footnote target. <a href="#fnref">Back</a></p>' +
+    '<p><a href="https://outside.example/page#note">Ordinary external link</a></p>' +
+    '<p><a href="https://stories.example/chapter/1#note">Same chapter link</a> ' +
+    '<a href="https://stories.example/chapter/1?edition=alternate#note">Different document link</a> ' +
+    '<a href="https://reader:secret@stories.example/chapter/1#note">Credential link</a></p>' +
+    '<p><a href="#transparent">Omitted target</a></p>';
+  const html = createReaderModeHTML([
+    { id: "first", title: "First", sourceUrl: "https://stories.example/chapter/1", content: sharedContent, wordCount: 0 },
+    { id: "second", title: "Second", sourceUrl: "https://stories.example/chapter/2", content: sharedContent, wordCount: 0 },
+  ], { title: "Story", author: "Author" });
+  const document = new JSDOM(html).window.document;
+  const articles = Array.from(document.querySelectorAll("article"));
+
+  assert.equal(articles.length, 2);
+  assert.deepEqual(Array.from(articles[0].querySelectorAll("[id]")).map((element) => element.id), [
+    "chapter-1-fnref", "chapter-1-note",
+  ]);
+  assert.deepEqual(Array.from(articles[1].querySelectorAll("[id]")).map((element) => element.id), [
+    "chapter-2-fnref", "chapter-2-note",
+  ]);
+  assert.equal(articles[0].querySelector('a[href="#chapter-1-note"]')?.textContent, "[1]");
+  assert.equal(articles[0].querySelector('a[href="#chapter-1-fnref"]')?.textContent, "Back");
+  assert.equal(articles[0].querySelector('a[href="https://outside.example/page#note"]')?.textContent, "Ordinary external link");
+  assert.equal(Array.from(articles[0].querySelectorAll("a")).find((link) => link.textContent === "Same chapter link")?.getAttribute("href"), "#chapter-1-note");
+  assert.equal(articles[0].querySelector('a[href="https://stories.example/chapter/1?edition=alternate#note"]')?.textContent, "Different document link");
+  assert.equal(Array.from(articles[0].querySelectorAll("a")).find((link) => link.textContent === "Credential link")?.hasAttribute("href"), false);
+  assert.equal(articles[0].querySelector('a[href="#missing"]'), null);
+  assert.equal(articles[0].querySelector('a[href="#chapter-1-transparent"]'), null);
+  assert.doesNotMatch(articles[0].textContent ?? "", /Hidden attribute text|Display none text|Collapsed text|Content hidden text|Transparent text/);
+  assert.match(articles[0].textContent ?? "", /Accessibility-only attribute, still visible/);
+  assert.equal(articles[0].querySelector("[aria-hidden], [style]") , null);
+  assert.doesNotMatch(html, /evil\.example/);
+  assert.equal(await countChapterWordsAsync(sharedContent, "en"), 29);
 });

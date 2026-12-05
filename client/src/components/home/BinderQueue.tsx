@@ -78,7 +78,7 @@ export function BinderQueue({
                       </div>
                       <div className="min-w-0">
                         <h3 className="font-medium font-serif text-foreground break-words">{chapter.title}</h3>
-                        <p className="text-xs text-muted-foreground">{chapter.wordCount} words</p>
+                        <p className="text-xs text-muted-foreground">About {chapter.wordCount.toLocaleString()} words</p>
                       </div>
                     </div>
                     <Button
@@ -114,7 +114,7 @@ export function BinderQueue({
               ) : (
                 <Download className="mr-2 h-5 w-5" />
               )}
-              {toolStatus || `Download ${outputFormat === "epub" ? "EPUB" : "Reader Mode"} (${totalWords.toLocaleString()} words)`}
+              {toolStatus || `Download ${outputFormat === "epub" ? "EPUB" : "Reader Mode"} (about ${totalWords.toLocaleString()} words)`}
             </Button>
           </div>
         )}

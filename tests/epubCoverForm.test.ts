@@ -217,6 +217,9 @@ async function mountForm(options: HarnessOptions = {}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const render = (initialImage?: File) => createElement(EpubCoverForm, {
+    ...(initialImage ? { initialImage, analyticsContext: "cover-studio" as const } : {}),
+  });
   await act(async () => root.render(createElement(EpubCoverForm, {
     ...(options.initialImage ? { initialImage: options.initialImage, analyticsContext: "cover-studio" as const } : {}),
   })));
@@ -237,6 +240,9 @@ async function mountForm(options: HarnessOptions = {}) {
     });
   };
   const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+  const setInitialImage = async (initialImage: File) => {
+    await act(async () => root.render(render(initialImage)));
+  };
   const waitFor = async (predicate: () => boolean, description: string) => {
     const deadline = Date.now() + 5_000;
     while (!predicate()) {
@@ -255,7 +261,46 @@ async function mountForm(options: HarnessOptions = {}) {
     dom.window.close();
   };
 
-  return { container, createdUrls, revokedUrls, downloads, selectFile, click, flush, waitFor, unmount };
+  return { container, createdUrls, revokedUrls, downloads, selectFile, setInitialImage, click, flush, waitFor, unmount };
+}
+
+async function makeDownloadReady(
+  harness: Awaited<ReturnType<typeof mountForm>>,
+  book: File,
+  image: File,
+  studio: boolean,
+) {
+  await harness.selectFile("cover-epub-file", book);
+  await harness.waitFor(() => harness.container.textContent?.includes(book.name) === true, `${book.name} to open`);
+  if (studio) {
+    await harness.waitFor(() => harness.container.textContent?.includes("Studio cover ready for review.") === true, "Studio cover validation");
+  } else {
+    await harness.selectFile("cover-image-file", image);
+    await harness.waitFor(() => harness.container.querySelector("#cover-format") !== null, "cover adjustment controls");
+    await act(async () => {
+      const fit = harness.container.querySelector<HTMLSelectElement>("#cover-fit")!;
+      fit.value = "fill";
+      fit.dispatchEvent(new window.Event("change", { bubbles: true }));
+      const format = harness.container.querySelector<HTMLSelectElement>("#cover-format")!;
+      format.value = "image/png";
+      format.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      const setRange = (selector: string, value: string) => {
+        const input = harness.container.querySelector<HTMLInputElement>(selector)!;
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new window.Event("input", { bubbles: true }));
+      };
+      setRange("#cover-cropX", "23");
+      setRange("#cover-cropY", "67");
+    });
+  }
+  await harness.waitFor(() => Array.from(harness.container.querySelectorAll("button"))
+    .some((button) => button.textContent === "Review cover change" && !button.disabled), "the replacement cover preview");
+  await harness.click("Review cover change");
+  await harness.waitFor(() => harness.container.textContent?.includes("Generate updated EPUB") === true, "cover review");
+  await harness.click("Generate updated EPUB");
+  await harness.waitFor(() => harness.container.textContent?.includes("Download updated EPUB") === true, "verified cover export");
 }
 
 function delayFileRead(file: File) {
@@ -397,6 +442,187 @@ test("a rejected selection preserves the review and generated EPUB for the activ
     assert.deepEqual(await book.arrayBuffer(), original);
   } finally {
     await harness.unmount();
+  }
+});
+
+test("a failed EPUB replacement keeps each entry point's ready cover session and a later EPUB replaces it", async () => {
+  const png = await fixtureCoverPng();
+  const image = new File([png], "approved.png", { type: "image/png" });
+  for (const studio of [false, true]) {
+    LocalArchiveWorker.instances = [];
+    const book = await createCoverlessBook("current.epub");
+    const replacement = await createCoverlessBook("replacement.epub");
+    const harness = await mountForm(studio ? { initialImage: image } : {});
+    try {
+      await makeDownloadReady(harness, book, image, studio);
+      const priorPreviewUrls = [...harness.createdUrls];
+      assert.ok(priorPreviewUrls.length > 0);
+
+      await harness.selectFile("cover-epub-file", new File(["not an EPUB"], "broken.epub", { type: "application/epub+zip" }));
+      await harness.waitFor(() => Boolean(harness.container.querySelector('[role="alert"]')?.textContent), "the failed EPUB replacement notice");
+      assert.match(harness.container.textContent ?? "", /current\.epub/);
+      assert.ok(harness.container.querySelector("#cover-review-heading"));
+      assert.ok(Array.from(harness.container.querySelectorAll("button")).some((button) => button.textContent?.includes("Download updated EPUB")));
+      assert.deepEqual(harness.revokedUrls.filter((url) => priorPreviewUrls.includes(url)), []);
+      if (!studio) {
+        assert.equal(harness.container.querySelector<HTMLSelectElement>("#cover-fit")?.value, "fill");
+        assert.equal(harness.container.querySelector<HTMLInputElement>("#cover-cropX")?.value, "23");
+        assert.equal(harness.container.querySelector<HTMLInputElement>("#cover-cropY")?.value, "67");
+      }
+
+      await harness.click("Download updated EPUB");
+      assert.equal(harness.downloads.length, 1);
+      const downloaded = await JSZip.loadAsync(await harness.downloads[0].blob.arrayBuffer());
+      assert.equal(await downloaded.file("mimetype")!.async("string"), "application/epub+zip");
+      const replacedSessionUrls = [...harness.createdUrls];
+
+      await harness.selectFile("cover-epub-file", replacement);
+      await harness.waitFor(() => harness.container.textContent?.includes("replacement.epub") === true, "the successful EPUB replacement");
+      if (studio) await harness.waitFor(() => harness.container.textContent?.includes("Studio cover ready for review.") === true, "the replacement book's Studio artwork");
+      assert.equal(harness.container.querySelector("#cover-review-heading"), null);
+      assert.doesNotMatch(harness.container.textContent ?? "", /Generate updated EPUB|Download updated EPUB/);
+      assert.ok(replacedSessionUrls.length > priorPreviewUrls.length);
+      assert.ok(replacedSessionUrls.every((url) => harness.revokedUrls.includes(url)));
+    } finally {
+      await harness.unmount();
+    }
+  }
+});
+
+test("a failed image replacement keeps preview, crop, review, and download in both entry points", async () => {
+  const png = await fixtureCoverPng();
+  const image = new File([png], "approved.png", { type: "image/png" });
+  let failNextDecode = false;
+  for (const studio of [false, true]) {
+    LocalArchiveWorker.instances = [];
+    failNextDecode = false;
+    const book = await createCoverlessBook(studio ? "studio-current.epub" : "standalone-current.epub");
+    const replacement = new File([png], "bad-decoder-replacement.png", { type: "image/png" });
+    const harness = await mountForm({
+      ...(studio ? { initialImage: image } : {}),
+      async createImageBitmap() {
+        if (failNextDecode) {
+          failNextDecode = false;
+          throw new Error("decoder rejected the replacement");
+        }
+        return { width: 80, height: 120, close() {} } as ImageBitmap;
+      },
+    });
+    try {
+      await makeDownloadReady(harness, book, image, studio);
+      const priorPreviewUrls = [...harness.createdUrls];
+      assert.ok(priorPreviewUrls.length > 0);
+      failNextDecode = true;
+
+      if (studio) await harness.setInitialImage(replacement);
+      else await harness.selectFile("cover-image-file", replacement);
+      await harness.waitFor(() => Boolean(harness.container.querySelector('[role="alert"]')?.textContent), "the failed image replacement notice");
+      assert.match(harness.container.textContent ?? "", new RegExp(book.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+      assert.ok(harness.container.querySelector("#cover-review-heading"));
+      assert.ok(Array.from(harness.container.querySelectorAll("button")).some((button) => button.textContent?.includes("Download updated EPUB")));
+      assert.ok(harness.container.querySelector('img[alt="Replacement preview"]'));
+      assert.deepEqual(harness.revokedUrls.filter((url) => priorPreviewUrls.includes(url)), []);
+      if (!studio) {
+        assert.equal(harness.container.querySelector<HTMLSelectElement>("#cover-fit")?.value, "fill");
+        assert.equal(harness.container.querySelector<HTMLInputElement>("#cover-cropX")?.value, "23");
+        assert.equal(harness.container.querySelector<HTMLInputElement>("#cover-cropY")?.value, "67");
+      }
+
+      await harness.click("Download updated EPUB");
+      assert.equal(harness.downloads.length, 1);
+      const downloaded = await JSZip.loadAsync(await harness.downloads[0].blob.arrayBuffer());
+      assert.equal(await downloaded.file("mimetype")!.async("string"), "application/epub+zip");
+      const replacedSessionUrls = [...harness.createdUrls];
+
+      const approvedReplacement = new File([png], "approved-replacement.png", { type: "image/png" });
+      if (studio) await harness.setInitialImage(approvedReplacement);
+      else {
+        await harness.selectFile("cover-image-file", approvedReplacement);
+        await harness.waitFor(() => harness.container.querySelector("#cover-format") !== null, "replacement image adjustment controls");
+        await act(async () => {
+          const format = harness.container.querySelector<HTMLSelectElement>("#cover-format")!;
+          format.value = "image/png";
+          format.dispatchEvent(new window.Event("change", { bubbles: true }));
+        });
+      }
+      await harness.waitFor(() => studio
+        ? harness.container.textContent?.includes("Studio cover ready for review.") === true
+        : Array.from(harness.container.querySelectorAll("button")).some((button) => button.textContent === "Review cover change" && !button.disabled),
+      "the successful image replacement");
+      assert.equal(harness.container.querySelector("#cover-review-heading"), null);
+      assert.doesNotMatch(harness.container.textContent ?? "", /Generate updated EPUB|Download updated EPUB/);
+      assert.ok(replacedSessionUrls.length > priorPreviewUrls.length);
+      assert.ok(replacedSessionUrls.every((url) => harness.revokedUrls.includes(url)));
+    } finally {
+      await harness.unmount();
+    }
+  }
+});
+
+test("a superseded EPUB and Studio image candidate cannot replace the newest selection", async () => {
+  LocalArchiveWorker.instances = [];
+  const png = await fixtureCoverPng();
+  const image = new File([png], "studio-cover.png", { type: "image/png" });
+  const book = await createCoverlessBook("current.epub");
+  const slowBook = await createCoverlessBook("slow.epub");
+  const latestBook = await createCoverlessBook("latest.epub");
+  const harness = await mountForm({ initialImage: image });
+  try {
+    await makeDownloadReady(harness, book, image, true);
+    const delayedRead = delayFileRead(slowBook);
+    await harness.selectFile("cover-epub-file", slowBook);
+    await delayedRead.started;
+    assert.match(harness.container.textContent ?? "", /current\.epub/);
+    assert.ok(harness.container.querySelector("#cover-review-heading"));
+
+    await harness.selectFile("cover-epub-file", latestBook);
+    await harness.waitFor(() => harness.container.textContent?.includes("latest.epub") === true, "the latest EPUB selection");
+    await harness.waitFor(() => harness.container.textContent?.includes("Studio cover ready for review.") === true, "latest EPUB's Studio cover");
+    await delayedRead.release();
+    await harness.flush();
+    assert.match(harness.container.textContent ?? "", /latest\.epub/);
+    assert.doesNotMatch(harness.container.textContent ?? "", /slow\.epub/);
+    assert.equal(harness.container.querySelector("#cover-review-heading"), null);
+  } finally {
+    await harness.unmount();
+  }
+
+  LocalArchiveWorker.instances = [];
+  const oldImage = new File([png], "old.png", { type: "image/png" });
+  const slowImage = new File([png], "slow.png", { type: "image/png" });
+  const latestImage = new File([png], "latest.png", { type: "image/png" });
+  const imageBook = await createCoverlessBook("image-candidates.epub");
+  const started = deferred<void>();
+  const release = deferred<void>();
+  let decodeCalls = 0;
+  const imageHarness = await mountForm({
+    initialImage: oldImage,
+    async createImageBitmap() {
+      decodeCalls += 1;
+      const call = decodeCalls;
+      if (call === 2) {
+        started.resolve();
+        await release.promise;
+      }
+      return { width: 80, height: 120, close() {} } as ImageBitmap;
+    },
+  });
+  try {
+    await imageHarness.selectFile("cover-epub-file", imageBook);
+    await imageHarness.waitFor(() => imageHarness.container.textContent?.includes("Studio cover ready for review.") === true, "the initial Studio cover");
+    const priorUrlCount = imageHarness.createdUrls.length;
+    await imageHarness.setInitialImage(slowImage);
+    await started;
+    await imageHarness.setInitialImage(latestImage);
+    release.resolve();
+    await imageHarness.waitFor(() => imageHarness.container.textContent?.includes("Studio cover ready for review.") === true && decodeCalls === 3,
+      "the latest Studio image candidate");
+    await imageHarness.flush();
+    assert.equal(imageHarness.createdUrls.length, priorUrlCount + 1, "the superseded candidate must not create a preview URL");
+    assert.equal(imageHarness.container.querySelector("#cover-review-heading"), null);
+  } finally {
+    release.resolve();
+    await imageHarness.unmount();
   }
 });
 

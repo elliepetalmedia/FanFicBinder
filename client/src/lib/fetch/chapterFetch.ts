@@ -1,6 +1,7 @@
 import { Readability } from "@mozilla/readability";
 import { getAutomatedFetchRestriction } from "@shared/automated-source-policy";
 import { normalizeLanguageTag } from "../chapter";
+import { findAo3NextChapter, isAo3Host } from "../sources/ao3";
 import {
   classifyProxyFailure,
   createProxyPacer,
@@ -32,6 +33,7 @@ export interface FetchChapterSequenceCheckpoint {
   visitedUrls: string[];
   chaptersFetched: number;
   retryAfterAt?: string;
+  retryAfterLocal?: true;
 }
 
 export interface FetchChapterSequenceOptions {
@@ -39,10 +41,10 @@ export interface FetchChapterSequenceOptions {
   initialState?: FetchChapterSequenceCheckpoint;
   signal?: AbortSignal;
   fetchChapter: (url: string, signal?: AbortSignal) => Promise<FetchChapterResult>;
-  onChapter?: (chapter: FetchChapterResult & { sourceUrl: string; effectiveUrl: string }) => void;
+  onChapter?: (chapter: FetchChapterResult & { sourceUrl: string; effectiveUrl: string }) => void | Promise<void>;
   onProgress?: (progress: { chaptersFetched: number; currentUrl: string }) => void;
   onCheckpoint?: (checkpoint: FetchChapterSequenceCheckpoint) => void;
-  onRetryDeadline?: (pendingUrl: string, retryAfterAt: string) => void;
+  onRetryDeadline?: (pendingUrl: string, retryAfterAt: string, local?: true) => void;
 }
 
 export interface FetchChapterSequenceOutcome {
@@ -118,14 +120,18 @@ async function readProxyError(response: Response): Promise<{ message: string; ki
   };
 }
 
+export function restoreProxyRetryDeadline(url: string, deadline: string, local?: true): void {
+  waitForProxyRequest.deferUntil(url, local ? "local_rate_limit" : "upstream_rate_limit", deadline);
+}
+
 export async function fetchViaFirstPartyProxy(
   url: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; maxPacerWaitMs?: number } = {},
 ): Promise<ProxyContent> {
   const parsed = validateAutomatedFetchUrl(url);
   const proxyTarget = new URL(parsed);
   proxyTarget.hash = "";
-  await waitForProxyRequest(proxyTarget.toString(), options.signal);
+  await waitForProxyRequest(proxyTarget.toString(), options.signal, options.maxPacerWaitMs ?? 10_000);
   const response = await fetch(`/api/proxy?url=${encodeURIComponent(proxyTarget.toString())}`, {
     signal: options.signal,
   });
@@ -240,11 +246,11 @@ export async function fetchChapterSequence(
   let chaptersFetched = prior?.chaptersFetched ?? 0;
   let retryWaitMs = 0;
   const imported: FetchChapterSequenceOutcome["imported"] = [];
-  const makeCheckpoint = (pendingUrl: string, retryAfterAt?: string): FetchChapterSequenceCheckpoint => ({
+  const makeCheckpoint = (pendingUrl: string, retryAfterAt?: string, local?: true): FetchChapterSequenceCheckpoint => ({
     pendingUrl,
     visitedUrls: Array.from(visited),
     chaptersFetched,
-    ...(retryAfterAt ? { retryAfterAt } : {}),
+    ...(retryAfterAt ? { retryAfterAt, ...(local ? { retryAfterLocal: local } : {}) } : {}),
   });
 
   if (prior?.retryAfterAt) {
@@ -255,7 +261,7 @@ export async function fetchChapterSequence(
       throw new Error("The saved retry deadline is invalid. Review or clear the saved sequence before continuing.");
     }
     if (remaining > BigInt(MAX_SEQUENCE_RETRY_WAIT_MS)) {
-      const checkpoint = makeCheckpoint(currentUrl, prior.retryAfterAt);
+      const checkpoint = makeCheckpoint(currentUrl, prior.retryAfterAt, prior.retryAfterLocal);
       options.onCheckpoint?.(checkpoint);
       return { imported, checkpoint, stopReason: "paused" };
     }
@@ -265,7 +271,7 @@ export async function fetchChapterSequence(
         retryWaitMs += Number(remaining);
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") {
-          const checkpoint = makeCheckpoint(currentUrl, prior.retryAfterAt);
+          const checkpoint = makeCheckpoint(currentUrl, prior.retryAfterAt, prior.retryAfterLocal);
           return { imported, checkpoint, stopReason: "cancelled" };
         }
         throw error;
@@ -303,11 +309,12 @@ export async function fetchChapterSequence(
         if (exhausted && !error.retryAfterAt) throw error;
 
         const deadline = retryDeadline(error, attempt);
-        options.onRetryDeadline?.(currentUrl, deadline);
+        const local = error.kind === "local_rate_limit" ? true : undefined;
+        options.onRetryDeadline?.(currentUrl, deadline, local);
         const remaining = BigInt(deadline) - BigInt(Date.now());
         const remainingBudget = MAX_SEQUENCE_RETRY_WAIT_MS - retryWaitMs;
         if (exhausted || remaining > BigInt(remainingBudget)) {
-          const checkpoint = makeCheckpoint(currentUrl, deadline);
+          const checkpoint = makeCheckpoint(currentUrl, deadline, local);
           options.onCheckpoint?.(checkpoint);
           return { imported, checkpoint, stopReason: "paused" };
         }
@@ -318,7 +325,7 @@ export async function fetchChapterSequence(
             retryWaitMs += Number(remaining);
           } catch (delayError) {
             if (delayError instanceof Error && delayError.name === "AbortError") {
-              const checkpoint = makeCheckpoint(currentUrl, deadline);
+              const checkpoint = makeCheckpoint(currentUrl, deadline, local);
               options.onCheckpoint?.(checkpoint);
               return { imported, checkpoint, stopReason: "cancelled" };
             }
@@ -340,12 +347,15 @@ export async function fetchChapterSequence(
       return { imported, checkpoint, stopReason: "cycle" };
     }
 
+    const chapter = { ...result, sourceUrl: currentUrl, effectiveUrl };
+    await options.onChapter?.(chapter);
+    if (options.signal?.aborted) {
+      return { imported, checkpoint: makeCheckpoint(currentUrl), stopReason: "cancelled" };
+    }
     visited.add(requestedIdentity);
     visited.add(effectiveIdentity);
     chaptersFetched += 1;
-    const chapter = { ...result, sourceUrl: currentUrl, effectiveUrl };
     imported.push(chapter);
-    options.onChapter?.(chapter);
 
     let nextUrl = "";
     if (result.nextUrl) {
@@ -377,7 +387,7 @@ export async function fetchChapterSequence(
 
 export async function mockFetchUrl(
   url: string,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; maxPacerWaitMs?: number } = {},
 ): Promise<FetchChapterResult> {
   const parsedUrl = validateAutomatedFetchUrl(url);
   if (sourceHostMatches(parsedUrl, "wattpad.com")) {
@@ -414,7 +424,7 @@ export async function mockFetchUrl(
     return {
       title: article.title || "Unknown Chapter",
       content: article.content,
-      nextUrl: findNextChapterUrl(doc),
+      nextUrl: isAo3Host(fetched.effectiveUrl) ? findAo3NextChapter(doc, fetched.effectiveUrl) : findNextChapterUrl(doc),
       effectiveUrl: fetched.effectiveUrl,
       language: normalizeLanguageTag(doc.documentElement.lang),
     };

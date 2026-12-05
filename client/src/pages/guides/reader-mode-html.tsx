@@ -46,10 +46,16 @@ export default function ReaderModeHtmlGuide() {
 
       <PublicSection title="Privacy and offline use">
         <p>
-          FanFicBinder creates the Reader Mode file in your browser. URL fetching only retrieves pages you request, and manual content stays in your local binder. Read the <Link href="/privacy/" className="text-primary hover:text-primary/80">Privacy Policy</Link> for more detail.
+          FanFicBinder creates the Reader Mode file in your browser. Binder drafts are autosaved in this browser's IndexedDB until you use Clear All or clear this site's stored data in your browser's site-data settings. URL requests you start use the first-party proxy. Read the <Link href="/privacy/" className="text-primary hover:text-primary/80">Privacy Policy</Link> for more detail.
         </p>
         <p>
           Reader Mode HTML does not automatically load images from websites. Image descriptions remain in the text, and embedded images can stay in the file.
+        </p>
+      </PublicSection>
+
+      <PublicSection title="Hidden text and footnotes">
+        <p>
+          Text hidden with the <code>hidden</code> attribute or supported inline styles stays hidden in the export and out of visible word totals. An <code>aria-hidden</code> attribute alone does not hide text that appears on screen. Safe same-chapter footnote links stay inside the file when their target is included.
         </p>
       </PublicSection>
 

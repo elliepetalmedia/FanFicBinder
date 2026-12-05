@@ -23,7 +23,7 @@ export function generateCustomCSS(options: ExportOptions): string {
 
   if (options.dropCaps) {
     css += `
-      p:first-of-type::first-letter {
+      body > h1 + p::first-letter {
         font-size: 3em;
         float: left;
         line-height: 0.8;

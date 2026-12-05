@@ -2,8 +2,8 @@ import saveAs from "file-saver";
 import { bookLanguage, escapeXml, normalizeLanguageTag, type BookMetadata, type Chapter } from "@/lib/chapter";
 import { sanitizeContent } from "@/lib/content/sanitize";
 
-function sanitizeReaderContent(content: string, sourceUrl?: string): string {
-  const sanitized = sanitizeContent(content, sourceUrl);
+function sanitizeReaderContent(content: string, sourceUrl?: string, fragmentPrefix?: string): string {
+  const sanitized = sanitizeContent(content, sourceUrl, { fragmentPrefix });
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") return sanitized;
 
   const document = new DOMParser().parseFromString(`<body>${sanitized}</body>`, "text/html");
@@ -23,13 +23,13 @@ export function createReaderModeHTML(chapters: Chapter[], metadata: BookMetadata
   const primaryLanguage = bookLanguage(chapters, metadata.language);
   const combinedContent = chapters
     .map(
-      (chapter) => {
+      (chapter, index) => {
         const chapterLanguage = normalizeLanguageTag(chapter.language);
         const languageAttribute = chapterLanguage ? ` lang="${escapeXml(chapterLanguage)}"` : "";
         return `
       <article class="chapter" aria-label="${escapeXml(chapter.title)}">
         <h2>${escapeXml(chapter.title)}</h2>
-        <div${languageAttribute}>${sanitizeReaderContent(chapter.content, chapter.sourceUrl)}</div>
+        <div${languageAttribute}>${sanitizeReaderContent(chapter.content, chapter.sourceUrl, `chapter-${index + 1}-`)}</div>
       </article>
     `;
       },

@@ -1,3 +1,6 @@
+import { countBoundedUnicodeWords } from "@/lib/epubContent";
+import { isVisuallyHiddenElement } from "@/lib/content/visibility";
+
 export interface Chapter {
   id: string;
   title: string;
@@ -68,22 +71,8 @@ const BLOCK_ELEMENTS = new Set([
   "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
 ]);
 
-const HIDDEN_ELEMENTS = new Set(["head", "script", "style", "template", "noscript"]);
-
 function isHidden(element: Element): boolean {
-  if (HIDDEN_ELEMENTS.has(element.localName.toLowerCase())) return true;
-  if (element.hasAttribute("hidden")) return true;
-  const style = element.getAttribute("style") ?? "";
-  return style.split(";").some((declaration) => {
-    const separator = declaration.indexOf(":");
-    if (separator < 0) return false;
-    const property = declaration.slice(0, separator).trim().toLowerCase();
-    const value = declaration.slice(separator + 1).trim().replace(/\s*!important\s*$/i, "").trim().toLowerCase();
-    if (property === "display") return value === "none";
-    if (property === "visibility") return value === "hidden" || value === "collapse";
-    if (property === "content-visibility") return value === "hidden";
-    return property === "opacity" && (value === "0" || /^0\.0+$/.test(value));
-  });
+  return isVisuallyHiddenElement(element);
 }
 
 function visibleNodeText(node: Node): string {
@@ -160,4 +149,36 @@ export function countChapterWords(content: string): number {
   if (typeof DOMParser === "undefined") return countWords(fallbackHtmlText(content));
   const document = new DOMParser().parseFromString("<body>" + content + "</body>", "text/html");
   return countWords(visibleNodeText(document.body));
+}
+
+function countWhitespaceEstimate(text: string): number {
+  let count = 0;
+  let inWord = false;
+  for (const character of text) {
+    if (/\s/.test(character)) {
+      inWord = false;
+    } else if (!inWord) {
+      count += 1;
+      inWord = true;
+    }
+  }
+  return count;
+}
+
+/** Count plain prose with bounded Unicode segmentation; long unbroken runs use a stable estimate. */
+export async function countTextWordsAsync(text: string, language?: string): Promise<number> {
+  const wordCount = await countBoundedUnicodeWords(text, normalizeLanguageTag(language) ?? "en");
+  return wordCount ?? countWhitespaceEstimate(text);
+}
+
+/** Count visible HTML prose with the same inline visibility policy used by exports. */
+export async function countChapterWordsAsync(content: string, language?: string): Promise<number> {
+  if (!/<(?:[a-z][\w:-]*(?:\s|\/?>)|!--)/i.test(content)) {
+    return countTextWordsAsync(content, language);
+  }
+  if (typeof DOMParser === "undefined") {
+    return countTextWordsAsync(fallbackHtmlText(content), language);
+  }
+  const document = new DOMParser().parseFromString("<body>" + content + "</body>", "text/html");
+  return countTextWordsAsync(visibleNodeText(document.body), language);
 }

@@ -1,4 +1,5 @@
 import { escapeXml } from "@/lib/chapter";
+import { isVisuallyHiddenElement } from "./visibility";
 
 const SAFE_ELEMENTS = new Set([
   "a", "abbr", "b", "blockquote", "br", "cite", "code", "dd", "del", "div", "dl", "dt",
@@ -13,6 +14,7 @@ const DROP_WITH_CONTENT = new Set([
 ]);
 
 const GLOBAL_ATTRIBUTES = new Set(["class", "dir", "lang", "title"]);
+const SAFE_FRAGMENT_ID = /^[A-Za-z_][A-Za-z0-9_.:-]{0,255}$/;
 const ELEMENT_ATTRIBUTES: Record<string, Set<string>> = {
   a: new Set(["href"]),
   img: new Set(["alt", "height", "src", "width"]),
@@ -20,6 +22,11 @@ const ELEMENT_ATTRIBUTES: Record<string, Set<string>> = {
   td: new Set(["colspan", "rowspan"]),
   th: new Set(["colspan", "rowspan", "scope"]),
 };
+
+export interface SanitizeContentOptions {
+  /** Enables local fragment preservation and scopes IDs to one exported chapter. */
+  fragmentPrefix?: string;
+}
 
 function escapedPlainText(content: string): string {
   const escaped = escapeXml(content.trim());
@@ -37,7 +44,65 @@ export function isSafeContentUrl(value: string, elementName: string, attributeNa
   return false;
 }
 
-export function sanitizeContent(content: string, sourceUrl?: string): string {
+function localFragment(value: string, sourceUrl?: string): { local: true; id: string } | { local: false } {
+  const trimmed = value.trim();
+  if (trimmed.startsWith("#")) {
+    if (sourceUrl) {
+      try {
+        const base = new URL(sourceUrl);
+        if (base.username || base.password) return { local: false };
+      } catch {
+        return { local: false };
+      }
+    }
+    try {
+      return { local: true, id: decodeURIComponent(trimmed.slice(1)) };
+    } catch {
+      return { local: true, id: "" };
+    }
+  }
+  if (!sourceUrl) return { local: false };
+  try {
+    const base = new URL(sourceUrl);
+    const target = new URL(trimmed, base);
+    if (
+      target.hash &&
+      !target.username &&
+      !target.password &&
+      !base.username &&
+      !base.password &&
+      target.origin === base.origin &&
+      target.pathname === base.pathname &&
+      target.search === base.search
+    ) {
+      return { local: true, id: decodeURIComponent(target.hash.slice(1)) };
+    }
+  } catch {
+    return { local: false };
+  }
+  return { local: false };
+}
+
+function scopedFragmentIds(body: Element, prefix: string): Map<string, string> {
+  const sourceToExported = new Map<string, string>();
+  const used = new Set<string>();
+  for (const element of Array.from(body.querySelectorAll("[id]"))) {
+    const sourceId = element.getAttribute("id") ?? "";
+    if (!SAFE_FRAGMENT_ID.test(sourceId)) {
+      element.removeAttribute("id");
+      continue;
+    }
+    let exportedId = prefix + sourceId;
+    let suffix = 2;
+    while (used.has(exportedId)) exportedId = `${prefix}${sourceId}-${suffix++}`;
+    used.add(exportedId);
+    if (!sourceToExported.has(sourceId)) sourceToExported.set(sourceId, exportedId);
+    element.setAttribute("id", exportedId);
+  }
+  return sourceToExported;
+}
+
+export function sanitizeContent(content: string, sourceUrl?: string, options: SanitizeContentOptions = {}): string {
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") {
     return escapedPlainText(content);
   }
@@ -47,8 +112,9 @@ export function sanitizeContent(content: string, sourceUrl?: string): string {
     const body = doc.body;
 
     body.querySelectorAll("*").forEach((element) => {
+      if (!element.isConnected) return;
       const elementName = element.localName.toLowerCase();
-      if (DROP_WITH_CONTENT.has(elementName)) {
+      if (isVisuallyHiddenElement(element) || DROP_WITH_CONTENT.has(elementName)) {
         element.remove();
         return;
       }
@@ -56,12 +122,29 @@ export function sanitizeContent(content: string, sourceUrl?: string): string {
         element.replaceWith(...Array.from(element.childNodes));
         return;
       }
+    });
 
+    const fragmentPrefix = options.fragmentPrefix?.replace(/[^A-Za-z0-9_-]/g, "-");
+    const fragmentIds = fragmentPrefix ? scopedFragmentIds(body, fragmentPrefix) : new Map<string, string>();
+
+    body.querySelectorAll("*").forEach((element) => {
+      if (!element.isConnected) return;
+      const elementName = element.localName.toLowerCase();
+      if (!SAFE_ELEMENTS.has(elementName)) return;
       const allowedAttributes = ELEMENT_ATTRIBUTES[elementName] || new Set<string>();
       Array.from(element.attributes).forEach((attribute) => {
         const name = attribute.name.toLowerCase();
-        const allowed = GLOBAL_ATTRIBUTES.has(name) || allowedAttributes.has(name);
+        const allowed = GLOBAL_ATTRIBUTES.has(name) || allowedAttributes.has(name) || (fragmentPrefix !== undefined && name === "id");
         if (elementName === "a" && name === "href" && sourceUrl && attribute.value.trim()) {
+          if (fragmentPrefix) {
+            const fragment = localFragment(attribute.value, sourceUrl);
+            if (fragment.local) {
+              const exportedId = fragmentIds.get(fragment.id);
+              if (exportedId) element.setAttribute("href", `#${exportedId}`);
+              else element.removeAttribute("href");
+              return;
+            }
+          }
           try {
             const target = new URL(attribute.value, sourceUrl);
             if (["http:", "https:", "mailto:", "tel:"].includes(target.protocol) && !target.username && !target.password) {
@@ -73,6 +156,15 @@ export function sanitizeContent(content: string, sourceUrl?: string): string {
           }
           element.removeAttribute(attribute.name);
           return;
+        }
+        if (elementName === "a" && name === "href" && fragmentPrefix) {
+          const fragment = localFragment(attribute.value);
+          if (fragment.local) {
+            const exportedId = fragmentIds.get(fragment.id);
+            if (exportedId) element.setAttribute("href", `#${exportedId}`);
+            else element.removeAttribute("href");
+            return;
+          }
         }
         const isUrl = name === "href" || name === "src";
         if (!allowed || (isUrl && !isSafeContentUrl(attribute.value, elementName, name))) {

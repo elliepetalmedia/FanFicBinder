@@ -15,10 +15,10 @@ export default function Privacy() {
     >
       <PublicSection title="Local file generation">
         <p>
-          FanFicBinder creates EPUB and Reader Mode HTML files in your browser. Manual chapter text, book metadata, and cover images are used to generate your download and are not stored in a FanFicBinder account or content database.
+          FanFicBinder creates EPUB and Reader Mode HTML files in your browser. It has no server-side binder account or content database. Manual chapter text, book metadata, and cover images are used to generate your download locally.
         </p>
         <p>
-          No FanFicBinder account is required. Your binder, including chapter text, metadata, cover image, formatting preferences, and import progress, is autosaved in IndexedDB on this device so you can resume after reloading. You can remove this local data through your browser's site-data settings.
+          No FanFicBinder account is required. Your binder drafts, including chapter text, metadata, cover image, formatting preferences, and import progress, are autosaved in IndexedDB in this browser until you clear them. Use Clear All in the binder, or remove this site's stored data in your browser's site-data settings.
         </p>
       </PublicSection>
 

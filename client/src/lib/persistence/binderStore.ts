@@ -39,7 +39,7 @@ export interface PersistedWorkImport {
   manifest: WorkManifest;
   status: "in-progress";
   removedChapterIds?: string[];
-  retryAfter?: { chapterId: string; at: string };
+  retryAfter?: { chapterId: string; at: string; local?: true };
 }
 
 export interface PersistedSequence {
@@ -48,6 +48,7 @@ export interface PersistedSequence {
   visitedUrls: string[];
   chaptersFetched: number;
   retryAfterAt?: string;
+  retryAfterLocal?: true;
 }
 
 export interface PersistedBinder {
@@ -116,6 +117,7 @@ function normalizeSequence(raw: unknown): PersistedSequence | null {
     pendingUrl: raw.pendingUrl, chaptersFetched: raw.chaptersFetched, visitedUrls: raw.visitedUrls,
     runId: asOptionalString(raw.runId),
     retryAfterAt: retryDeadline(raw.retryAfterAt),
+    ...(raw.retryAfterLocal === true ? { retryAfterLocal: true } : {}),
   };
 }
 
@@ -215,7 +217,9 @@ function normalizeWorkImport(raw: unknown): PersistedWorkImport | null {
   return {
     workUrl: raw.workUrl, manifest, status: "in-progress",
     runId: asOptionalString(raw.runId), removedChapterIds: stringList(raw.removedChapterIds),
-    retryAfter: retryAt && typeof retry?.chapterId === "string" ? { chapterId: retry.chapterId, at: retryAt } : undefined,
+    retryAfter: retryAt && typeof retry?.chapterId === "string"
+      ? { chapterId: retry.chapterId, at: retryAt, ...(retry.local === true ? { local: true } : {}) }
+      : undefined,
   };
 }
 

@@ -11,6 +11,7 @@ interface MetadataPanelProps {
   authorName: string;
   language: string;
   coverPreview: string | null;
+  hasUnavailableCover?: boolean;
   isCoverProcessing: boolean;
   onBookTitleChange: (value: string) => void;
   onAuthorNameChange: (value: string) => void;
@@ -24,6 +25,7 @@ export function MetadataPanel({
   authorName,
   language,
   coverPreview,
+  hasUnavailableCover,
   isCoverProcessing,
   onBookTitleChange,
   onAuthorNameChange,
@@ -99,6 +101,17 @@ export function MetadataPanel({
                 <ImageIcon className="h-8 w-8 opacity-70" aria-hidden="true" />
                 <span className="text-sm">Upload JPEG or PNG cover</span>
               </Label>
+            </div>
+          )}
+          {hasUnavailableCover && (
+            <div className="space-y-2">
+              <p role="status" className="text-sm text-muted-foreground">
+                Your saved cover could not be opened. It stays in this draft and is omitted from exports.
+                Reload to try again, upload a replacement, or remove it.
+              </p>
+              <Button type="button" variant="destructive" size="sm" onClick={onRemoveCover} aria-label="Remove saved cover image">
+                <X aria-hidden="true" /> Remove saved cover
+              </Button>
             </div>
           )}
           {isCoverProcessing && <p role="status" className="text-center text-xs text-muted-foreground">Checking cover image…</p>}

@@ -215,7 +215,7 @@ test("resolves imported links, keeps the outer anchor around images, and preserv
   const second = parseXml(decode(await reader.read("OEBPS/chapter_2.xhtml")), "second chapter");
   const links = [...first.getElementsByTagNameNS(XHTML_NS, "a")];
   assert.deepEqual(links.map((link) => link.getAttribute("href")), [
-    "https://example.invalid/work", "https://example.invalid/work/chapter#section",
+    "https://example.invalid/work", null,
   ]);
   assert.equal(links[1].textContent, "Panel");
   assert.equal(first.getElementsByTagNameNS(XHTML_NS, "img").length, 0);
@@ -224,4 +224,64 @@ test("resolves imported links, keeps the outer anchor around images, and preserv
   assert.equal(second.getElementsByTagNameNS(XHTML_NS, "a").length, 0);
   assert.equal(second.getElementsByTagNameNS(XHTML_NS, "strong")[0].textContent, "Label remains");
   assert.match(first.getElementsByTagNameNS(XHTML_NS, "style")[0].textContent ?? "", /line-height: 1\.8;/);
+});
+
+test("EPUB XHTML keeps hidden prose out and preserves scoped footnote fragments", async () => {
+  const content = '<p><a id="fnref1" href="#fn1">[1]</a></p>' +
+    '<div id="fn1">Footnote text. <a id="back1" href="#fnref1">Back</a></div>' +
+    '<p><a href="#missing">Missing target</a> ' +
+    '<a href="https://outside.example/reference#fn1">External reference</a> ' +
+    '<a href="https://archiveofourown.org/works/77/chapters/1?view_full_work=true#fn1">Same chapter reference</a> ' +
+    '<a href="https://archiveofourown.org/works/77/chapters/1?edition=alternate#fn1">Different document reference</a></p>' +
+    '<p hidden id="hidden">Hidden footnote text.</p><p><a href="#hidden">Omitted target</a></p>' +
+    '<p style="display:none">Hidden display text.</p><p style="opacity:0.5">Visible faint text.</p>' +
+    '<style>p { background-image: url(https://evil.example/remote.css) }</style>' +
+    '<p><a href="#image-target">Jump to remote image</a></p>' +
+    '<img id="image-target" src="https://images.example/remote.jpg" alt="Remote illustration" />' +
+    '<a href="https://images.example/details"><img id="linked-image-target" src="https://images.example/linked.jpg" alt="Linked illustration" /></a>' +
+    '<p><a href="#linked-image-target">Jump to linked image</a></p>';
+  const blob = await createEpubBlob([
+    { id: "one", title: "First", content, sourceUrl: "https://archiveofourown.org/works/77/chapters/1?view_full_work=true", wordCount: 0 },
+    { id: "two", title: "Second", content, sourceUrl: "https://archiveofourown.org/works/77/chapters/2", wordCount: 0 },
+    { id: "three", title: "Third", content: '<p><a href="#local-target">Jump</a> <a id="local-target" href="./missing.html">Unfetchable target</a></p>', wordCount: 0 },
+  ], { title: "Footnotes", author: "Writer" });
+  const archive = await openEpubArchive(blob);
+  const decode = (data: Uint8Array) => new TextDecoder().decode(data);
+  const first = parseXml(decode(await archive.read("OEBPS/chapter_1.xhtml")), "first chapter");
+  const second = parseXml(decode(await archive.read("OEBPS/chapter_2.xhtml")), "second chapter");
+  const third = parseXml(decode(await archive.read("OEBPS/chapter_3.xhtml")), "chapter without source URL");
+  const firstIds = Array.from(first.getElementsByTagNameNS(XHTML_NS, "*"))
+    .map((element) => element.getAttribute("id"))
+    .filter((id): id is string => id !== null);
+  const secondIds = Array.from(second.getElementsByTagNameNS(XHTML_NS, "*"))
+    .map((element) => element.getAttribute("id"))
+    .filter((id): id is string => id !== null);
+  assert.ok(firstIds.includes("chapter-1-fnref1"));
+  assert.ok(firstIds.includes("chapter-1-fn1"));
+  assert.ok(firstIds.includes("chapter-1-back1"));
+  assert.ok(firstIds.includes("chapter-1-image-target"));
+  assert.ok(firstIds.includes("chapter-1-linked-image-target"));
+  assert.ok(secondIds.includes("chapter-2-fnref1"));
+  assert.ok(secondIds.includes("chapter-2-fn1"));
+  assert.equal(new Set([...firstIds, ...secondIds]).size, firstIds.length + secondIds.length);
+  assert.doesNotMatch(first.documentElement.textContent ?? "", /Hidden footnote text|Hidden display text/);
+  assert.doesNotMatch(first.documentElement.outerHTML, /evil\.example/);
+  assert.match(first.documentElement.textContent ?? "", /Visible faint text/);
+
+  const firstLinks = Array.from(first.getElementsByTagNameNS(XHTML_NS, "a"));
+  assert.equal(firstLinks.find((link) => link.textContent === "[1]")?.getAttribute("href"), "#chapter-1-fn1");
+  assert.equal(firstLinks.find((link) => link.textContent === "Back")?.getAttribute("href"), "#chapter-1-fnref1");
+  assert.equal(firstLinks.find((link) => link.textContent === "External reference")?.getAttribute("href"), "https://outside.example/reference#fn1");
+  assert.equal(firstLinks.find((link) => link.textContent === "Same chapter reference")?.getAttribute("href"), "#chapter-1-fn1");
+  assert.equal(firstLinks.find((link) => link.textContent === "Different document reference")?.getAttribute("href"), "https://archiveofourown.org/works/77/chapters/1?edition=alternate#fn1");
+  assert.equal(firstLinks.find((link) => link.textContent === "Missing target")?.hasAttribute("href"), false);
+  assert.equal(firstLinks.find((link) => link.textContent === "Omitted target")?.hasAttribute("href"), false);
+  assert.equal(firstLinks.find((link) => link.textContent === "Jump to remote image")?.getAttribute("href"), "#chapter-1-image-target");
+  assert.equal(firstLinks.find((link) => link.textContent === "Remote illustration")?.getAttribute("id"), "chapter-1-image-target");
+  assert.equal(firstLinks.find((link) => link.textContent === "Jump to linked image")?.getAttribute("href"), "#chapter-1-linked-image-target");
+  assert.equal(firstLinks.find((link) => link.textContent === "Linked illustration")?.getAttribute("id"), null);
+  assert.equal(first.getElementById("chapter-1-linked-image-target")?.localName, "span");
+  assert.equal(third.getElementsByTagNameNS(XHTML_NS, "a")[0]?.getAttribute("href"), "#chapter-3-local-target");
+  assert.equal(third.getElementById("chapter-3-local-target")?.localName, "a");
+  assert.equal(third.getElementById("chapter-3-local-target")?.hasAttribute("href"), false);
 });

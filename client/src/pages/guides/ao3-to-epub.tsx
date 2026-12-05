@@ -77,7 +77,7 @@ export default function Ao3ToEpubGuide() {
           <strong>Can I stop a long import halfway?</strong> Yes. Stop any time and keep the chapters that arrived. Once the binder shows it is saved, you can reload in the same browser and choose Resume AO3 Import to continue.
         </p>
         <p>
-          <strong>What if the chapter list looks wrong?</strong> Do not export yet. Check that you pasted a work or chapter URL for the correct work, not a search, bookmark, or series page, then preview again before importing.
+          <strong>What if the chapter list looks wrong or incomplete?</strong> Do not export yet. If the app says “AO3 shows this work has multiple chapters, but its chapter list could not be verified,” use Fetch Chapter for one chapter or Manual Entry. Check that you pasted a work or chapter URL for the correct work, not a search, bookmark, or series page, then preview again before importing.
         </p>
       </PublicSection>
 

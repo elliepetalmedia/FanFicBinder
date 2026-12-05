@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { installUnsavedChangesNavigationGuard } from "@/lib/unsavedChangesNavigation";
 import {
@@ -63,6 +63,7 @@ export function useBinderAutosave(draft: BinderDraft, restore: (snapshot: Persis
   }, [draft, state.kind]);
 
   useEffect(() => {
+    document.addEventListener("click", leave, true);
     const removeNavigationGuard = installUnsavedChangesNavigationGuard(
       () => status.current.kind === "clearing" || latest.current !== saved.current,
       () => status.current.kind !== "clearing"
@@ -86,6 +87,7 @@ export function useBinderAutosave(draft: BinderDraft, restore: (snapshot: Persis
     return () => {
       active = false;
       pendingNavigation.current = null;
+      document.removeEventListener("click", leave, true);
       removeNavigationGuard();
     };
   }, []);
@@ -100,7 +102,7 @@ export function useBinderAutosave(draft: BinderDraft, restore: (snapshot: Persis
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
 
-  async function leave(event: MouseEvent<HTMLElement>) {
+  async function leave(event: MouseEvent) {
     if (!pendingNavigation.current && status.current.kind !== "clearing" && latest.current === saved.current) return;
     if (!(event.target instanceof Element) || event.defaultPrevented || event.button !== 0
       || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -108,6 +110,7 @@ export function useBinderAutosave(draft: BinderDraft, restore: (snapshot: Persis
     if (!link || link.origin !== window.location.origin || link.pathname === window.location.pathname
       || link.hasAttribute("download") || (link.target && link.target !== "_self")) return;
     event.preventDefault();
+    event.stopImmediatePropagation();
     if (pendingNavigation.current || status.current.kind === "clearing") return;
     const intent = Symbol();
     const destination = link.pathname + link.search + link.hash;
@@ -167,5 +170,5 @@ export function useBinderAutosave(draft: BinderDraft, restore: (snapshot: Persis
     window.location.reload();
   }
 
-  return { state, leave, retry, clear, reload, hasUnsavedEdits: draft !== saved.current };
+  return { state, retry, clear, reload, hasUnsavedEdits: draft !== saved.current };
 }

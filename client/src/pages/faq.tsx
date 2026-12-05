@@ -59,7 +59,7 @@ export default function FAQ() {
 
       <PublicSection title="Can I change the font or layout?">
         <p>
-          Yes. Formatting options let you choose a font style, line spacing, and optional drop caps. These settings are baked into the EPUB so most e-readers can use them.
+          Yes. Choose a generic serif or sans-serif font, line spacing, and optional drop caps for the opening paragraph of each chapter. The OpenDyslexic option requests that font if your reader has it installed; FanFicBinder does not embed it. Reading apps can override these EPUB styles.
         </p>
       </PublicSection>
 
@@ -74,7 +74,7 @@ export default function FAQ() {
 
       <PublicSection title="Is my content private?">
         <p>
-          EPUB and Reader Mode HTML generation happen on your device. The proxy is used only to fetch URLs you request, and FanFicBinder does not store your binder content. Read the <Link href="/privacy/" className="text-primary hover:text-primary/80">Privacy Policy</Link> for more detail.
+          EPUB and Reader Mode HTML are generated in your browser. FanFicBinder has no server-side binder account or content database, but drafts are autosaved in IndexedDB in this browser until you use Clear All in the binder or clear this site's stored data in your browser's site-data settings. URL requests you start use the first-party proxy, and the site uses Google Analytics as described in the <Link href="/privacy/" className="text-primary hover:text-primary/80">Privacy Policy</Link>.
         </p>
       </PublicSection>
     </PublicPageShell>

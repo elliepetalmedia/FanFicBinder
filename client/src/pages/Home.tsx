@@ -2,8 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { useCoverImage } from "@/hooks/useCoverImage";
 import {
-  countWords,
-  countChapterWords,
+  countChapterWordsAsync,
   bookLanguage,
   normalizeLanguageTag,
   plainTextToChapterContent,
@@ -61,6 +60,13 @@ function countMissingChapters(run: PersistedWorkImport, chapters: Chapter[]) {
   return run.manifest.chapters.filter(({ id }) => !skipped.has(id)).length;
 }
 
+function savedRetryNotice(deadline: string): string {
+  const time = new Date(Number(deadline));
+  return Number.isFinite(time.getTime())
+    ? "Resume at or after " + new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(time) + "."
+    : "The source asked for a wait that cannot be displayed. Try resuming later.";
+}
+
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong. Try manual entry.";
 }
@@ -84,6 +90,7 @@ export default function Home() {
     coverMimeType,
     coverMetadataStripped,
     isCoverProcessing,
+    unavailableCover,
     handleCoverUpload,
     handleRemoveCover,
     restoreCoverImage,
@@ -103,6 +110,8 @@ export default function Home() {
   const [manualTitle, setManualTitle] = useState("");
   const [manualContent, setManualContent] = useState("");
   const [isManualDialogOpen, setIsManualDialogOpen] = useState(false);
+  const [isCountingManual, setIsCountingManual] = useState(false);
+  const manualCountRequest = useRef(0);
 
   // Metadata State
   const [bookTitle, setBookTitle] = useState<string>(BINDER_DEFAULTS.bookTitle);
@@ -149,11 +158,17 @@ export default function Home() {
 
   const draft = useMemo(() => ({
     bookTitle, authorName, authors, language, font, spacing, dropCaps, outputFormat,
-    coverImage, coverMimeType, coverMetadataStripped, chapters, ao3Import: resumableImport, sequence,
+    coverImage: unavailableCover?.data ?? coverImage,
+    coverMimeType: unavailableCover?.mimeType ?? coverMimeType,
+    coverMetadataStripped: unavailableCover ? unavailableCover.metadataStripped : coverMetadataStripped,
+    chapters, ao3Import: resumableImport, sequence,
   }), [bookTitle, authorName, authors, language, font, spacing, dropCaps, outputFormat,
-    coverImage, coverMimeType, coverMetadataStripped, chapters, resumableImport, sequence]);
+    coverImage, coverMimeType, coverMetadataStripped, unavailableCover, chapters, resumableImport, sequence]);
   const autosave = useBinderAutosave(draft, async (snapshot) => {
-    const restoredChapters = snapshot.chapters.map((chapter) => ({ ...chapter, wordCount: countChapterWords(chapter.content) }));
+    const restoredChapters: Chapter[] = [];
+    for (const chapter of snapshot.chapters) {
+      restoredChapters.push({ ...chapter, wordCount: await countChapterWordsAsync(chapter.content, chapter.language) });
+    }
     replaceChapters(restoredChapters);
     setBookTitle(snapshot.bookTitle);
     setAuthorName(snapshot.authorName);
@@ -166,7 +181,17 @@ export default function Home() {
     const pending = snapshot.ao3Import;
     rememberWork(pending && countMissingChapters(pending, restoredChapters) > 0 ? pending : null);
     setSequence(snapshot.sequence ?? null);
-    if (snapshot.cover) await restoreCoverImage(snapshot.cover.data, snapshot.cover.metadataStripped === true);
+    const sequenceDeadline = snapshot.sequence?.retryAfterAt;
+    if (sequenceDeadline || pending?.retryAfter) {
+      const { restoreProxyRetryDeadline } = await import("@/lib/fetch/chapterFetch");
+      if (snapshot.sequence && sequenceDeadline) {
+        restoreProxyRetryDeadline(snapshot.sequence.pendingUrl, sequenceDeadline, snapshot.sequence.retryAfterLocal);
+      }
+      if (pending?.retryAfter) {
+        restoreProxyRetryDeadline(pending.workUrl, pending.retryAfter.at, pending.retryAfter.local);
+      }
+    }
+    if (snapshot.cover) await restoreCoverImage(snapshot.cover.data, snapshot.cover.metadataStripped === true, snapshot.cover.mimeType);
   });
   const controlsLocked = autosave.state.kind === "loading" || autosave.state.kind === "clearing";
   const fetchRestriction = getAutomatedFetchRestriction(trimmedUrlInput);
@@ -187,6 +212,7 @@ export default function Home() {
       const pending = activeOperation.current;
       activeOperation.current = null;
       pending?.controller.abort();
+      manualCountRequest.current += 1;
     };
   }, []);
 
@@ -242,11 +268,13 @@ export default function Home() {
       if (!isActive(run)) return;
       const result = await mockFetchUrl(run.url, { signal: run.controller.signal });
       if (!isActive(run)) return;
+      const wordCount = await countChapterWordsAsync(result.content, result.language);
+      if (!isActive(run)) return;
       addChapter({
         id: crypto.randomUUID(),
         title: result.title,
         content: result.content,
-        wordCount: countChapterWords(result.content),
+        wordCount,
         sourceUrl: result.effectiveUrl ?? run.url,
         language: result.language,
       });
@@ -260,6 +288,9 @@ export default function Home() {
   }
 
   async function handleFetchSequence(checkpoint?: PersistedSequence) {
+    if (!checkpoint && sequence && !window.confirm(
+      "Replace the paused chapter sequence? Chapters already in your binder will stay. Cancel to keep it and use Resume Chapter Sequence."
+    )) return;
     const initial = checkpoint ?? { pendingUrl: trimmedUrlInput, visitedUrls: [], chaptersFetched: 0 };
     const run = startOperation("sequence", initial.pendingUrl, "Fetching chapter sequence…");
     if (!run) return;
@@ -271,19 +302,21 @@ export default function Home() {
       const outcome = await fetchChapterSequence({
         initialState: initial,
         signal: run.controller.signal,
-        fetchChapter: (url, signal) => mockFetchUrl(url, { signal }),
+        fetchChapter: (url, signal) => mockFetchUrl(url, { signal, maxPacerWaitMs: 60_000 }),
         onProgress: ({ chaptersFetched }) => {
           if (isActive(run)) setImportStatus(`Fetching chapter ${chaptersFetched + 1}…`);
         },
         onCheckpoint: (next) => { if (isActive(run)) setSequence(next.pendingUrl ? { ...next, runId } : null); },
-        onRetryDeadline: (pendingUrl, retryAfterAt) => {
-          if (isActive(run)) setSequence((previous) => previous && { ...previous, pendingUrl, retryAfterAt });
+        onRetryDeadline: (pendingUrl, retryAfterAt, local) => {
+          if (isActive(run)) setSequence((previous) => previous && { ...previous, pendingUrl, retryAfterAt, retryAfterLocal: local });
         },
-        onChapter: (chapter) => {
+        onChapter: async (chapter) => {
+          if (!isActive(run)) return;
+          const wordCount = await countChapterWordsAsync(chapter.content, chapter.language);
           if (!isActive(run)) return;
           addChapter({
             id: crypto.randomUUID(), title: chapter.title, content: chapter.content,
-            wordCount: countChapterWords(chapter.content), sourceUrl: chapter.effectiveUrl ?? chapter.sourceUrl,
+            wordCount, sourceUrl: chapter.effectiveUrl ?? chapter.sourceUrl,
             language: chapter.language,
           });
         },
@@ -328,6 +361,9 @@ export default function Home() {
   async function importWork(checkpoint?: PersistedWorkImport) {
     const manifest = checkpoint?.manifest ?? ao3Manifest;
     if (!manifest?.metadata.workId) return;
+    if (!checkpoint && pendingWork.current && !window.confirm(
+      "Replace the paused AO3 import? Chapters already in your binder will stay. Cancel to keep it and use Resume AO3 Import."
+    )) return;
     const workId = manifest.metadata.workId;
     const input = checkpoint?.workUrl ?? trimmedUrlInput;
     const operation = startOperation("work", input, "Starting AO3 import…");
@@ -345,23 +381,26 @@ export default function Home() {
       const outcome = await importAo3WorkChapters(manifest, (url) => fetchViaFirstPartyProxy(url, { signal }), {
         signal,
         retryAfter: checkpoint?.retryAfter,
-        onRetryDeadline: (chapterId, at) => {
+        onRetryDeadline: (chapterId, at, local) => {
           if (isActive(operation) && pendingWork.current) {
-            rememberWork({ ...pendingWork.current, retryAfter: { chapterId, at } });
+            rememberWork({ ...pendingWork.current, retryAfter: { chapterId, at, ...(local ? { local } : {}) } });
           }
         },
         skippedChapterIds: skippedAo3Chapters(queue.current, manifest, pendingWork.current?.removedChapterIds),
         onProgress: (progress) => {
           if (isActive(operation)) setImportStatus(`AO3 import · ${progress.completed} added · ${progress.currentTitle}`);
         },
-        onChapter: (chapter) => {
+        onChapter: async (chapter) => {
+          if (!isActive(operation)) return;
+          const chapterLanguage = chapter.language ?? manifest.metadata.language;
+          const wordCount = await countChapterWordsAsync(chapter.content, chapterLanguage);
           if (!isActive(operation) || pendingWork.current?.removedChapterIds?.includes(chapter.chapterId)) return;
           addChapter({
             ...chapter,
             id: crypto.randomUUID(),
-            wordCount: countChapterWords(chapter.content),
+            wordCount,
             ao3Source: { workId, chapterId: chapter.chapterId },
-            language: chapter.language ?? manifest.metadata.language,
+            language: chapterLanguage,
           }, manifest);
         },
       });
@@ -395,16 +434,23 @@ export default function Home() {
     toast({ title: "Metadata Applied", description: "Book title and authors were set from the AO3 work." });
   }
 
-  function handleAddManual() {
-    if (!canSaveManualChapter || controlsLocked) return;
-    addChapter({
-      id: crypto.randomUUID(), title: manualTitle.trim(), content: plainTextToChapterContent(manualContent),
-      wordCount: countWords(manualContent),
-    });
-    setManualTitle("");
-    setManualContent("");
-    setIsManualDialogOpen(false);
-    toast({ title: "Chapter Added" });
+  async function handleAddManual() {
+    if (!canSaveManualChapter || controlsLocked || isCountingManual) return;
+    const request = ++manualCountRequest.current;
+    const title = manualTitle.trim();
+    const content = plainTextToChapterContent(manualContent);
+    setIsCountingManual(true);
+    try {
+      const wordCount = await countChapterWordsAsync(content);
+      if (request !== manualCountRequest.current) return;
+      addChapter({ id: crypto.randomUUID(), title, content, wordCount });
+      setManualTitle("");
+      setManualContent("");
+      setIsManualDialogOpen(false);
+      toast({ title: "Chapter Added" });
+    } finally {
+      if (request === manualCountRequest.current) setIsCountingManual(false);
+    }
   }
 
   function handleRemoveChapter(id: string) {
@@ -419,6 +465,8 @@ export default function Home() {
   async function handleClearBinder() {
     if (!window.confirm("Clear all chapters, metadata, and interrupted imports from this device?")) return;
     stopOperation(false);
+    manualCountRequest.current += 1;
+    setIsCountingManual(false);
     const cleared = await autosave.clear(() => {
       replaceChapters([]);
       rememberWork(null);
@@ -512,7 +560,7 @@ export default function Home() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-background text-foreground font-sans" onClickCapture={autosave.leave}>
+    <div className="min-h-screen flex flex-col bg-background text-foreground font-sans">
       <SiteHeader />
 
       {/* Main Content */}
@@ -556,6 +604,7 @@ export default function Home() {
             <p className="text-sm">
               {resumableImport.manifest.metadata.title} · {countMissingChapters(resumableImport, chapters)} chapters left to import.
             </p>
+            {resumableImport.retryAfter && <p className="text-sm">{savedRetryNotice(resumableImport.retryAfter.at)}</p>}
             <Button type="button" onClick={() => void importWork(resumableImport)}>Resume AO3 Import</Button>
             <Button type="button" variant="ghost" onClick={() => rememberWork(null)}>Discard Import Progress</Button>
           </section>
@@ -563,6 +612,7 @@ export default function Home() {
         {sequence && !operation && !controlsLocked && (
           <section className="mb-6 rounded-lg border border-border bg-card/50 p-4 space-y-3" aria-label="Interrupted chapter sequence">
             <p className="text-sm">Chapter sequence paused · {sequence.chaptersFetched} chapters fetched.</p>
+            {sequence.retryAfterAt && <p className="text-sm">{savedRetryNotice(sequence.retryAfterAt)}</p>}
             <Button type="button" onClick={() => void handleFetchSequence(sequence)}>Resume Chapter Sequence</Button>
             <Button type="button" variant="ghost" onClick={() => setSequence(null)}>Discard Sequence Progress</Button>
           </section>
@@ -729,11 +779,12 @@ export default function Home() {
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
-                                <SelectItem value="serif">Serif (Merriweather)</SelectItem>
-                                <SelectItem value="sans">Sans-Serif (Open Sans)</SelectItem>
-                                <SelectItem value="dyslexic">Dyslexic Friendly</SelectItem>
+                                <SelectItem value="serif">Generic serif</SelectItem>
+                                <SelectItem value="sans">Generic sans-serif</SelectItem>
+                                <SelectItem value="dyslexic">OpenDyslexic (if available)</SelectItem>
                               </SelectContent>
                             </Select>
+                            {font === "dyslexic" && <p className="text-xs text-muted-foreground">The EPUB prefers OpenDyslexic if available on your reader. It does not embed the font.</p>}
                           </div>
 
                           <div className="grid gap-2">
@@ -778,7 +829,13 @@ export default function Home() {
                     <div className="p-4 border border-dashed border-border rounded-lg text-center space-y-3">
                       <FileText className="w-8 h-8 mx-auto text-muted-foreground" />
                       <p className="text-sm text-muted-foreground">Paste content from a document or write your own.</p>
-                      <Dialog open={isManualDialogOpen} onOpenChange={setIsManualDialogOpen}>
+                      <Dialog open={isManualDialogOpen} onOpenChange={(open) => {
+                        if (!open) {
+                          manualCountRequest.current += 1;
+                          setIsCountingManual(false);
+                        }
+                        setIsManualDialogOpen(open);
+                      }}>
                         <DialogTrigger asChild>
                           <Button variant="secondary" className="w-full">
                             <Plus className="mr-2 h-4 w-4" />
@@ -795,6 +852,7 @@ export default function Home() {
                               <Label htmlFor="chapter-title">Chapter Title</Label>
                               <Input
                                 id="chapter-title"
+                                disabled={isCountingManual}
                                 value={manualTitle}
                                 onChange={(e) => setManualTitle(e.target.value)}
                                 placeholder="Chapter 1: The Beginning"
@@ -805,6 +863,7 @@ export default function Home() {
                               <Label htmlFor="chapter-content">Content</Label>
                               <Textarea
                                 id="chapter-content"
+                                disabled={isCountingManual}
                                 value={manualContent}
                                 onChange={(e) => setManualContent(e.target.value)}
                                 placeholder="Paste story text here..."
@@ -813,10 +872,10 @@ export default function Home() {
                             </div>
                             <Button
                               onClick={handleAddManual}
-                              disabled={!canSaveManualChapter}
+                              disabled={!canSaveManualChapter || isCountingManual}
                               className="w-full bg-primary text-primary-foreground"
                             >
-                              Save Chapter
+                              {isCountingManual ? "Counting words…" : "Save Chapter"}
                             </Button>
                           </div>
                         </DialogContent>
@@ -832,6 +891,7 @@ export default function Home() {
               authorName={authorName}
               language={language}
               coverPreview={coverPreview}
+              hasUnavailableCover={Boolean(unavailableCover)}
               isCoverProcessing={isCoverProcessing}
               onBookTitleChange={setBookTitle}
               onAuthorNameChange={(name) => { setAuthorName(name); setAuthors(undefined); }}

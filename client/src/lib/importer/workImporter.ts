@@ -1,10 +1,11 @@
 import {
   detectAo3AccessGate,
+  discoverAo3Manifest,
   extractAo3ChapterSections,
   isAo3Host,
   normalizeAo3WorkUrl,
   parseAo3Chapter,
-  parseAo3Manifest,
+  parseAo3ChapterId,
   parseAo3Metadata,
   parseAo3WorkId,
 } from "@/lib/sources/ao3";
@@ -37,7 +38,7 @@ export interface WorkImportOutcome {
   failed: FailedChapter[];
   cancelled: boolean;
   paused: boolean;
-  retryAfter?: { chapterId: string; at: string };
+  retryAfter?: { chapterId: string; at: string; local?: true };
 }
 
 export interface HtmlFetchResponse {
@@ -55,13 +56,13 @@ export interface WorkImportOptions {
    * Called immediately after each chapter imports successfully, so callers
    * can append it to visible state (and persistence) before the run ends.
    */
-  onChapter?: (chapter: ImportedWorkChapter) => void;
+  onChapter?: (chapter: ImportedWorkChapter) => void | Promise<void>;
   /** Canonical chapter URLs already in the binder; these are skipped. */
   existingUrls?: Set<string> | string[];
   /** Stable source chapter IDs already present or explicitly removed for this run. */
   skippedChapterIds?: ReadonlySet<string>;
-  retryAfter?: { chapterId: string; at: string };
-  onRetryDeadline?: (chapterId: string, at: string) => void;
+  retryAfter?: { chapterId: string; at: string; local?: true };
+  onRetryDeadline?: (chapterId: string, at: string, local?: true) => void;
   /** Optional pause between chapter requests. The shared fetch layer handles default pacing. */
   delayMs?: number;
   maxRetries?: number;
@@ -97,7 +98,7 @@ function retryWaitMs(at: string): number | null {
 }
 
 class ImportWaitBudgetError extends Error {
-  constructor(message: string, readonly retryAfter?: { chapterId: string; at: string }) {
+  constructor(message: string, readonly retryAfter?: { chapterId: string; at: string; local?: true }) {
     super(message);
   }
 }
@@ -171,8 +172,9 @@ async function fetchWithRetry(
       if (!retryable) throw error;
 
       const retryAfterAt = error instanceof ProxyFetchError ? error.retryAfterAt : undefined;
-      const deadline = retryAfterAt ? { chapterId, at: retryAfterAt } : undefined;
-      if (deadline) options.onRetryDeadline?.(chapterId, deadline.at);
+      const local = error instanceof ProxyFetchError && error.kind === "local_rate_limit" ? true as const : undefined;
+      const deadline = retryAfterAt ? { chapterId, at: retryAfterAt, ...(local ? { local } : {}) } : undefined;
+      if (deadline) options.onRetryDeadline?.(chapterId, deadline.at, local);
       if (!hasAttemptsLeft) {
         if (deadline) {
           throw new ImportWaitBudgetError(
@@ -237,16 +239,15 @@ export async function fetchAo3WorkManifest(workUrl: string, fetchHtml: HtmlFetch
   throwIfAborted(signal);
   if (typeof result !== "string") validateEffectiveAo3Url(result.effectiveUrl, workId);
   const html = typeof result === "string" ? result : result.content;
+  const effectiveUrl = typeof result === "string" ? canonical : result.effectiveUrl;
 
   const gate = detectAo3AccessGate(html);
   if (gate) throw describeGateError(gate, canonical);
 
-  const manifest = parseAo3Manifest(html, canonical);
-  if (manifest && manifest.chapters.length > 0) return manifest;
-
-  // Single-chapter work (or index not recognized): one entry if content exists.
-  if (extractAo3ChapterSections(html, workId).length > 1) {
-    throw new Error("AO3 returned several chapters without a usable chapter list. Open a chapter URL or use Manual Entry.");
+  const { manifest, incomplete } = discoverAo3Manifest(html, effectiveUrl);
+  if (manifest) return manifest;
+  if (incomplete) {
+    throw new Error("AO3 shows this work has multiple chapters, but its chapter list could not be verified. Use Fetch Chapter for one chapter or Manual Entry.");
   }
   const single = parseAo3Chapter(html, workId);
   const meta = parseAo3Metadata(html);
@@ -254,7 +255,10 @@ export async function fetchAo3WorkManifest(workUrl: string, fetchHtml: HtmlFetch
     const chapterTitle = single.title !== "Unknown Chapter"
       ? single.title
       : meta?.title || "AO3 Work " + workId;
-    const chapterIdMatch = canonical.match(/\/chapters\/(\d+)/i);
+    const chapterId = parseAo3ChapterId(effectiveUrl, workId);
+    if (chapterId && single.chapterId && chapterId !== single.chapterId) {
+      throw new Error("AO3 returned a chapter that does not match its URL. Try the chapter URL again or use Manual Entry.");
+    }
     return {
       metadata: {
         title: meta?.title || `AO3 Work ${workId}`,
@@ -266,8 +270,8 @@ export async function fetchAo3WorkManifest(workUrl: string, fetchHtml: HtmlFetch
       },
       chapters: [
         {
-          id: single.chapterId ?? (chapterIdMatch ? chapterIdMatch[1] : `work-${workId}`),
-          url: canonical,
+          id: single.chapterId ?? chapterId ?? `work-${workId}`,
+          url: chapterId ? effectiveUrl : canonical,
           title: chapterTitle,
           order: 1,
         },
@@ -388,9 +392,10 @@ export async function importAo3WorkChapters(
         sourceUrl: effectiveUrl,
         ...(manifest.metadata.language ? { language: manifest.metadata.language } : {}),
       };
+      await options.onChapter?.(chapter);
+      throwIfAborted(options.signal);
       imported.push(chapter);
       seenInRun.add(ref.url);
-      options.onChapter?.(chapter);
       options.onProgress?.({
         completed: imported.length,
         total: manifest.chapters.length,

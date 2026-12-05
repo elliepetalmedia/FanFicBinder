@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import type { CoverImageFormat } from "@/lib/coverImage";
+import type { PersistedCover } from "@/lib/persistence/binderStore";
 
 interface CoverImageError {
   title: string;
@@ -12,9 +13,10 @@ interface CoverImageState {
   coverMimeType: CoverImageFormat;
   coverMetadataStripped: boolean;
   isCoverProcessing: boolean;
+  unavailableCover: PersistedCover | null;
   handleCoverUpload: (event: ChangeEvent<HTMLInputElement>) => Promise<void>;
   handleRemoveCover: () => void;
-  restoreCoverImage: (data: ArrayBuffer, metadataStripped?: boolean) => Promise<"restored" | "invalid" | "superseded">;
+  restoreCoverImage: (data: ArrayBuffer, metadataStripped?: boolean, mimeType?: string) => Promise<"restored" | "invalid" | "superseded">;
 }
 
 async function readValidatedCover(file: Blob, signal: AbortSignal, alreadyMetadataStripped = false) {
@@ -51,6 +53,7 @@ async function readValidatedCover(file: Blob, signal: AbortSignal, alreadyMetada
 
 export function useCoverImage(onError: (error: CoverImageError) => void): CoverImageState {
   const [coverImage, setCoverImage] = useState<ArrayBuffer | null>(null);
+  const [unavailableCover, setUnavailableCover] = useState<PersistedCover | null>(null);
   const [coverPreview, setCoverPreview] = useState<string | null>(null);
   const [coverMimeType, setCoverMimeType] = useState<CoverImageFormat>("image/jpeg");
   const [coverMetadataStripped, setCoverMetadataStripped] = useState(false);
@@ -90,6 +93,7 @@ export function useCoverImage(onError: (error: CoverImageError) => void): CoverI
       setCoverMimeType(cover.mimeType);
       setCoverMetadataStripped(cover.metadataStripped);
       setCoverPreview(previewUrl);
+      setUnavailableCover(null);
     } catch (error) {
       if (currentRequest !== requestId.current || controller.signal.aborted) return;
       const description = error instanceof Error && error.name === "CoverImageError"
@@ -111,12 +115,13 @@ export function useCoverImage(onError: (error: CoverImageError) => void): CoverI
     activeController.current = null;
     setIsCoverProcessing(false);
     setCoverPreview(null);
+    setUnavailableCover(null);
     setCoverImage(null);
     setCoverMimeType("image/jpeg");
     setCoverMetadataStripped(false);
   };
 
-  const restoreCoverImage = async (data: ArrayBuffer, metadataStripped = false) => {
+  const restoreCoverImage = async (data: ArrayBuffer, metadataStripped = false, mimeType = "image/jpeg") => {
     if (hasUserChangedCover.current) return "superseded" as const;
     activeController.current?.abort();
     const controller = new AbortController();
@@ -132,9 +137,12 @@ export function useCoverImage(onError: (error: CoverImageError) => void): CoverI
       setCoverMimeType(cover.mimeType);
       setCoverMetadataStripped(cover.metadataStripped);
       setCoverPreview(previewUrl);
+      setUnavailableCover(null);
       return "restored" as const;
     } catch {
-      return currentRequest === requestId.current && !controller.signal.aborted ? "invalid" as const : "superseded" as const;
+      if (currentRequest !== requestId.current || controller.signal.aborted) return "superseded" as const;
+      setUnavailableCover({ data, mimeType, ...(metadataStripped ? { metadataStripped: true } : {}) });
+      return "invalid" as const;
     } finally {
       if (currentRequest === requestId.current) {
         activeController.current = null;
@@ -149,6 +157,7 @@ export function useCoverImage(onError: (error: CoverImageError) => void): CoverI
     coverMimeType,
     coverMetadataStripped,
     isCoverProcessing,
+    unavailableCover,
     handleCoverUpload,
     handleRemoveCover,
     restoreCoverImage,

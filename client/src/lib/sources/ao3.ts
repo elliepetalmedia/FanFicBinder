@@ -179,56 +179,92 @@ function resolveAo3ChapterReference(raw: string, workId: string): { chapterId: s
   };
 }
 
-function extractManifestLinks(html: string, workId: string): Array<{ chapterId: string; url: string; title: string }> {
-  const document = parseDocument(html);
-  if (!document) return [];
-  const workskin = document.querySelector("#workskin");
-  if (!workskin) return [];
-  const found: Array<{ chapterId: string; url: string; title: string }> = [];
-  const seen = new Set<string>();
-
-  const add = (raw: string, rawTitle: string) => {
-    const reference = resolveAo3ChapterReference(raw, workId);
-    if (!reference || seen.has(reference.chapterId)) return;
-    seen.add(reference.chapterId);
-    const title = rawTitle.trim().replace(/^\d+\.\s*/, "");
-    found.push({
-      ...reference,
-      title: title || "Chapter " + (found.length + 1),
-    });
-  };
-
-  const chapterLists = Array.from(workskin.querySelectorAll("ol.chapter.index"))
-    .filter((list) => !list.closest("#chapters, .userstuff, .summary, .notes, .comment, .comments"));
-  for (const list of chapterLists) {
-    for (const link of Array.from(list.querySelectorAll("a[href]"))) {
-      add(link.getAttribute("href") ?? "", link.textContent ?? "");
-    }
-  }
-
-  if (found.length === 0) {
-    const select = Array.from(workskin.querySelectorAll("select#selected_id"))
-      .find((candidate) => !candidate.closest("#chapters, .userstuff, .summary, .notes, .comment, .comments"));
-    for (const option of Array.from(select?.querySelectorAll("option[value]") ?? [])) {
-      add(option.getAttribute("value") ?? "", option.textContent ?? "");
-    }
-  }
-  return found;
+function workHeader(document: Document): Element | null {
+  const skinWrapper = document.querySelector("#workskin")?.parentElement;
+  const work = skinWrapper?.id === "work-skin" ? skinWrapper.parentElement : null;
+  return work?.matches(".work") ? work : null;
 }
 
-/**
- * Build an ordered manifest from a work/chapter page. Returns null when the
- * page has no recognizable chapter list (caller falls back to single-chapter).
- */
-export function parseAo3Manifest(html: string, workUrl: string): WorkManifest | null {
-  const workId = parseAo3WorkId(workUrl);
-  if (!workId || !isAo3Host(workUrl) || !html) return null;
+function workHeaderNavigation(work: Element | null): Element | null {
+  return work?.querySelector(":scope > ul.work.navigation.actions") ?? null;
+}
 
-  const links = extractManifestLinks(html, workId);
-  if (links.length === 0) return null;
+export function findAo3NextChapter(document: Document, effectiveUrl: string): string | null {
+  const workId = parseAo3WorkId(effectiveUrl);
+  if (!workId || !isAo3Host(effectiveUrl)) return null;
+  const navigation = workHeaderNavigation(workHeader(document));
+  const link = navigation?.querySelector(":scope > li.chapter.next > a[href]");
+  const target = link && resolveAo3ChapterReference(link.getAttribute("href") ?? "", workId);
+  if (!target || target.chapterId === parseAo3ChapterId(effectiveUrl, workId)) return null;
+  return target.url;
+}
+
+function publishedChapterCount(scope: Element | null): number | null {
+  const raw = scope?.querySelector(":scope > .wrapper > dl.work.meta dd.stats dd.chapters")?.textContent;
+  const count = Number(raw?.trim().match(/^([0-9]+)\s*\//)?.[1]);
+  return Number.isSafeInteger(count) && count > 0 ? count : null;
+}
+
+interface Ao3Discovery {
+  manifest: WorkManifest | null;
+  incomplete: boolean;
+}
+
+/** Discover the ordered published chapters from AO3's work-header layouts. */
+export function discoverAo3Manifest(html: string, effectiveUrl: string): Ao3Discovery {
+  const workId = parseAo3WorkId(effectiveUrl);
+  const document = parseDocument(html);
+  if (!workId || !isAo3Host(effectiveUrl) || !document) return { manifest: null, incomplete: false };
+
+  const work = workHeader(document);
+  const navigation = workHeaderNavigation(work);
+  const publishedCount = publishedChapterCount(work);
+  const currentChapter = parseAo3ChapterId(effectiveUrl, workId);
+  const chapterIndex = navigation?.querySelector(":scope > li.chapter > #chapter_index");
+  const options = Array.from(chapterIndex?.querySelectorAll("select#selected_id > option") ?? []);
+  const byChapter = navigation?.querySelector(":scope > li.chapter.bychapter > a[href]");
+  const multi = (publishedCount ?? 0) > 1 || Boolean(
+    chapterIndex || navigation?.querySelector(":scope > li.chapter:is(.next, .previous, .entire, .bychapter)")
+  );
+  const sections = options.length ? [] : extractAo3ChapterSections(html, workId);
+  const references = options.length > 0 ? options.map((option) => ({
+    ref: resolveAo3ChapterReference(option.getAttribute("value") ?? "", workId),
+    title: option.textContent?.trim().replace(/^\d+\.\s*/, "") ?? "",
+  })) : sections.map((section) => ({
+    ref: section.chapterId ? resolveAo3ChapterReference(section.chapterId, workId) : null,
+    title: section.title,
+  }));
+
+  // Entire-work mode has ordinal wrappers but each title link carries the actual chapter ID.
+  // Compare the wrappers to the published count before accepting the response as a complete index.
+  const wrappers = Array.from(work?.querySelectorAll(":scope > #work-skin > #workskin > #chapters > .chapter[id^='chapter-']") ?? []);
+  const firstFullWorkChapter = byChapter && resolveAo3ChapterReference(byChapter.getAttribute("href") ?? "", workId);
+  const fullWork = !currentChapter && publishedCount !== null && (
+    new URL(effectiveUrl).searchParams.get("view_full_work") === "true" || Boolean(firstFullWorkChapter)
+  ) && wrappers.length === publishedCount
+    && wrappers.every((wrapper, index) => wrapper.id === "chapter-" + (index + 1))
+    && (!byChapter || (firstFullWorkChapter && references[0]?.ref?.chapterId === firstFullWorkChapter.chapterId));
+
+  const ids = references.flatMap(({ ref }) => ref ? [ref.chapterId] : []);
+  const selected = options.find((option) => option.hasAttribute("selected"));
+  const selectedId = selected && parseAo3ChapterId(selected.getAttribute("value") ?? "", workId);
+  const currentIndex = ids.indexOf(currentChapter ?? selectedId ?? "");
+  const next = navigation?.querySelector(":scope > li.chapter.next > a[href]");
+  const previous = navigation?.querySelector(":scope > li.chapter.previous > a[href]");
+  const neighborsMatch = (!next || parseAo3ChapterId(next.getAttribute("href") ?? "", workId) === ids[currentIndex + 1])
+    && (!previous || parseAo3ChapterId(previous.getAttribute("href") ?? "", workId) === ids[currentIndex - 1]);
+  const verifiedSelector = options.length > 0 && (!currentChapter || currentIndex >= 0)
+    && (!currentChapter || !selectedId || selectedId === currentChapter) && neighborsMatch;
+  if ((!verifiedSelector && !fullWork) || ids.length === 0 || ids.length !== references.length
+    || new Set(ids).size !== ids.length || (publishedCount !== null && ids.length !== publishedCount)
+    || (multi && ids.length < 2)) {
+    const otherChaptersPossible = Boolean(work && currentChapter && publishedCount === null)
+      || wrappers.some((wrapper) => /^chapter-[2-9]$|^chapter-[1-9]\d+$/.test(wrapper.id));
+    return { manifest: null, incomplete: multi || otherChaptersPossible || sections.length > 1 };
+  }
 
   const meta = parseAo3Metadata(html);
-  const canonical = normalizeAo3WorkUrl(workUrl);
+  const canonical = normalizeAo3WorkUrl(effectiveUrl);
   const metadata: WorkMetadata = {
     title: meta?.title || `AO3 Work ${workId}`,
     author: meta?.author || "Unknown Author",
@@ -238,14 +274,18 @@ export function parseAo3Manifest(html: string, workUrl: string): WorkManifest | 
     sourceUrl: canonical,
   };
 
-  const chapters: ChapterRef[] = links.map((link, index) => ({
-    id: link.chapterId,
-    url: link.url,
-    title: link.title,
+  const chapters: ChapterRef[] = references.flatMap(({ ref, title }, index) => ref ? [{
+    id: ref.chapterId,
+    url: ref.url,
+    title: title || "Chapter " + (index + 1),
     order: index + 1,
-  }));
+  }] : []);
 
-  return { metadata, chapters };
+  return { manifest: { metadata, chapters }, incomplete: false };
+}
+
+export function parseAo3Manifest(html: string, workUrl: string): WorkManifest | null {
+  return discoverAo3Manifest(html, workUrl).manifest;
 }
 
 export interface Ao3ChapterSection {
@@ -265,9 +305,10 @@ export function extractAo3ChapterSections(html: string, expectedWorkId?: string)
   if (!html || typeof html !== "string") return [];
   const document = parseDocument(html);
   if (!document) return [];
-  const container = document.querySelector("#chapters");
+  const workskin = document.querySelector("#workskin");
+  const container = workskin ? workskin.querySelector(":scope > #chapters") : document.querySelector("#chapters");
   if (!container) return [];
-  const chapters = Array.from(container.querySelectorAll(".chapter[id^='chapter-']"));
+  const chapters = Array.from(container.querySelectorAll(":scope > .chapter[id^='chapter-']"));
   const sections: Ao3ChapterSection[] = [];
   for (const chapter of chapters) {
     const titleElement = chapter.querySelector(".preface .title, .chapter.preface .title");
@@ -281,6 +322,7 @@ export function extractAo3ChapterSections(html: string, expectedWorkId?: string)
     const body = Array.from(chapter.querySelectorAll(".userstuff"))
       .find((candidate) => !isExcludedChapterBody(candidate, chapter));
     if (!body) continue;
+    body.querySelector(":scope > h3.landmark.heading#work")?.remove();
     sections.push({
       chapterId,
       title: titleElement?.textContent?.trim() || "Unknown Chapter",

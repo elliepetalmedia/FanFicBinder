@@ -19,7 +19,7 @@ import { runEpubPackageTests } from "./epubPackage.test";
 import { runEpubMetadataValidationTests } from "./epubMetadata.test";
 import { COVER_TEMPLATES } from "../client/src/lib/coverStudioTemplates";
 
-import { countChapterWords, countWords, escapeXml, plainTextToChapterContent } from "../client/src/lib/chapter";
+import { countChapterWords, countChapterWordsAsync, countTextWordsAsync, countWords, escapeXml, plainTextToChapterContent } from "../client/src/lib/chapter";
 import { CONVERTER_HANDOFF_MAX_AGE_MS, CONVERTER_HANDOFF_STORAGE_KEY, CONVERTER_PATH, consumeConverterHandoff, storeConverterHandoff } from "../client/src/lib/converterHandoff";
 import {
   appendUniqueChapter,
@@ -43,6 +43,7 @@ import {
 import {
   detectAo3AccessGate,
   extractAo3ChapterSections,
+  findAo3NextChapter,
   isAo3WorkUrl,
   normalizeAo3ChapterUrl,
   normalizeAo3WorkUrl,
@@ -86,7 +87,7 @@ Object.defineProperty(globalThis, "DOMParser", {
   writable: true,
 });
 
-function testChapterHelpers() {
+async function testChapterHelpers() {
   assert.equal(countWords("  one two\nthree  "), 3);
   assert.equal(countWords(""), 0);
   const html = "<div>First <em>bold</em> &amp; bright story.</div><div>Second&nbsp;block</div>" +
@@ -98,6 +99,24 @@ function testChapterHelpers() {
     countChapterWords('<p>Visible <span style="opacity: 0.5">text remains</span><span style="opacity: 0">hidden text</span></p>'),
     3,
   );
+  assert.equal(await countTextWordsAsync("Manual text with café and punctuation."), 6);
+  assert.equal(await countChapterWordsAsync("<p>Latin café and 日本語.</p>", "en"), 4);
+  assert.equal(await countChapterWordsAsync("<p>これは日本語です。次の文です</p>", "ja"), 8);
+  assert.equal(await countTextWordsAsync("这是一个没有空格的中文句子。", "zh"), 8);
+  assert.equal(await countTextWordsAsync("x".repeat(10_000), "en"), 1);
+  const segmenterDescriptor = Object.getOwnPropertyDescriptor(Intl, "Segmenter");
+  if (segmenterDescriptor) {
+    Object.defineProperty(Intl, "Segmenter", { configurable: true, value: undefined });
+    try {
+      assert.equal(await countTextWordsAsync("日本語です。", "ja"), 5);
+    } finally {
+      Object.defineProperty(Intl, "Segmenter", segmenterDescriptor);
+    }
+  }
+  let yielded = false;
+  setTimeout(() => { yielded = true; }, 0);
+  assert.equal(await countTextWordsAsync("word ".repeat(20_000), "en"), 20_000);
+  assert.equal(yielded, true, "long chapter counts should yield between bounded text slices");
   assert.equal(escapeXml(`<tag attr="x">&'`), "&lt;tag attr=&quot;x&quot;&gt;&amp;&apos;");
   assert.equal(
     plainTextToChapterContent("First paragraph\n\n<script>alert(1)</script>"),
@@ -259,9 +278,62 @@ function testAo3Manifest() {
     manifest.chapters.map((c) => c.order),
     [1, 2, 3],
   );
-  // Chapters listed twice (index + dropdown) must be deduped, not doubled.
+  // The work header is authoritative even when story text contains another chapter URL.
   assert.equal(new Set(manifest.chapters.map((c) => c.id)).size, 3);
   assert.equal(parseAo3Manifest(readFixture("ao3/malformed.html"), "https://archiveofourown.org/works/12345"), null);
+}
+
+async function testAo3WorkHeaderDiscovery() {
+  const work = "https://archiveofourown.org/works/12345";
+  const first = work + "/chapters/11111";
+  const redirected = readFixture("ao3/work.html");
+  const expected = ["11111", "22222", "33333"];
+  const parsedChapter = new DOMParser().parseFromString(redirected, "text/html");
+  assert.equal(findAo3NextChapter(parsedChapter, first), work + "/chapters/22222");
+  parsedChapter.querySelector("ul.work.navigation > li.next")?.remove();
+  assert.equal(findAo3NextChapter(parsedChapter, first), null, "A story-body Next chapter link is never navigation");
+  assert.equal(findAo3NextChapter(new DOMParser().parseFromString(redirected, "text/html"), first.replace("/12345/", "/999/")), null);
+
+  for (const input of [work, work + "/chapters/22222"]) {
+    const manifest = await fetchAo3WorkManifest(input, async (url) => {
+      assert.equal(url, work);
+      return { content: redirected, effectiveUrl: first };
+    });
+    assert.deepEqual(manifest.chapters.map(({ id }) => id), expected);
+    assert.match(extractAo3ChapterSections(redirected, "12345")[0].content, /FIRST ENDING AFTER THE DIV/);
+  }
+
+  const body = (id: string, index: number) => `<div class="chapter" id="chapter-${index}">
+    <div class="chapter preface group"><h3 class="title"><a href="${work}/chapters/${id}">Chapter ${index}</a>: Title ${index}</h3></div>
+    <div class="userstuff module"><h3 class="landmark heading" id="work">Chapter Text</h3>
+      <div><p>Body ${index}</p></div><p>Distinctive ending ${id}</p></div></div>`;
+  const full = redirected.replace(/<ul class="work navigation actions">[\s\S]*?<\/ul>\s*<div class="wrapper">/,
+    `<ul class="work navigation actions"><li class="chapter bychapter"><a href="${first}">By chapter</a></li></ul><div class="wrapper">`)
+    .replace(/(<div id="chapters">)[\s\S]*?(<\/div>\s*<\/div>\s*<\/div>\s*<\/div>\s*<\/body>)/,
+      (_match, start, end) => start + expected.map((id, index) => body(id, index + 1)).join("") + end);
+  const effectiveUrl = work + "?view_full_work=true";
+  const complete = await fetchAo3WorkManifest(work, async () => ({ content: full, effectiveUrl }));
+  assert.deepEqual(complete.chapters.map(({ id, title }) => [id, title]), expected.map((id, index) => [id, `Chapter ${index + 1}: Title ${index + 1}`]));
+  const imported = await importAo3WorkChapters(complete, async () => ({ content: full, effectiveUrl }), { delayMs: 0 });
+  assert.deepEqual(imported.imported.map(({ chapterId }) => chapterId), expected);
+  for (const chapter of imported.imported) {
+    assert.match(chapter.content, new RegExp("Distinctive ending " + chapter.chapterId));
+    assert.doesNotMatch(chapter.content, /Chapter Text/);
+  }
+
+  for (const [content, responseUrl] of [
+    [full.replace(body("22222", 2), ""), effectiveUrl],
+    [full.replace(body("33333", 3), body("11111", 3)), effectiveUrl],
+    [redirected.replace('value="22222"', 'value="invalid"'), first],
+    [redirected.replace(/<select id="selected_id"[\s\S]*?<\/select>/, ""), first],
+    [redirected.replace('value="22222"', 'value="11111"'), first],
+    [redirected.replace('href="/works/12345/chapters/22222#workskin"', 'href="/works/999/chapters/22222"'), first],
+    [redirected.replace(/<ul class="work navigation actions">[\s\S]*?<\/ul>\s*<div class="wrapper">/, '<div class="wrapper">'),
+      first],
+  ]) {
+    await assert.rejects(fetchAo3WorkManifest(work, async () => ({ content, effectiveUrl: responseUrl })),
+      /chapter list could not be verified/);
+  }
 }
 
 function testAo3ChapterExtraction() {
@@ -1649,7 +1721,7 @@ await runEpubSessionTests();
 await runEpubContentTests();
 await runEpubPackageTests();
 runEpubMetadataValidationTests();
-testChapterHelpers();
+await testChapterHelpers();
 testChapterHtmlCountFallback();
 testSanitizerFallback();
 await testProxySecurityBoundaries();
@@ -1658,6 +1730,7 @@ testAo3UrlRecognition();
 testAo3Normalization();
 testAo3Metadata();
 testAo3Manifest();
+await testAo3WorkHeaderDiscovery();
 testAo3ChapterExtraction();
 await testAo3StructuredExtraction();
 testAdapterRouting();

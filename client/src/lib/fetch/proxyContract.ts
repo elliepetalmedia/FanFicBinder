@@ -21,7 +21,7 @@ type PacerOptions = {
   delay?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
 };
 
-export type ProxyPacer = ((url?: string, signal?: AbortSignal) => Promise<void>) & {
+export type ProxyPacer = ((url?: string, signal?: AbortSignal, maxWaitMs?: number) => Promise<void>) & {
   deferUntil: (url: string, kind: ProxyFailureKind, deadline: string) => void;
 };
 
@@ -54,9 +54,10 @@ export function createProxyPacer(options: PacerOptions = {}): ProxyPacer {
   const hostDeadlines = new Map<string, bigint>();
   let queue = Promise.resolve();
 
-  const wait = ((url, signal) => {
+  const wait = ((url, signal, maxWaitMs) => {
     const request = queue.then(async () => {
       const host = url ? new URL(url).hostname : "";
+      let waited = 0;
       while (true) {
         if (signal?.aborted) throw abortError();
         const currentTime = Math.floor(now());
@@ -67,7 +68,14 @@ export function createProxyPacer(options: PacerOptions = {}): ProxyPacer {
         if (hostDeadline && hostDeadline > deadline) deadline = hostDeadline;
         const remaining = deadline - BigInt(currentTime);
         if (remaining <= BigInt(0)) break;
-        await delay(Number(remaining > BigInt(60_000) ? BigInt(60_000) : remaining), signal);
+        if (maxWaitMs !== undefined && remaining > BigInt(Math.max(0, maxWaitMs - waited))) {
+          const kind = deadline === globalDeadline ? "local_rate_limit" : "upstream_rate_limit";
+          throw new ProxyFetchError("The source asked the importer to wait. Resume later to continue.",
+            429, kind, Number(remaining), deadline.toString());
+        }
+        const waitMs = Number(remaining > BigInt(60_000) ? BigInt(60_000) : remaining);
+        await delay(waitMs, signal);
+        waited += waitMs;
       }
       const startedAt = Math.floor(now());
       nextAvailableAt = startedAt + intervalMs;
