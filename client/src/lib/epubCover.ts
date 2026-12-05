@@ -17,6 +17,7 @@ const XML_NS = "http://www.w3.org/XML/1998/namespace";
 const XML_LIMIT = 2 * 1024 * 1024;
 const MAX_SPINE_SCAN_BYTES = EPUB_CONTENT_LIMITS.maxTotalDocumentBytes;
 const MAX_NEW_RESOURCE_ATTEMPTS = 10_000;
+const EPUB3_NAV_REQUIRED = "The EPUB 3 package must declare exactly one existing XHTML navigation document. For an older Binder export, create a new EPUB with the current Binder and open that copy.";
 
 export type EpubCoverMarker = "epub3-cover-image" | "epub2-meta-cover";
 
@@ -74,6 +75,7 @@ export interface EpubCoverMutationPlan {
     mediaType: PreparedCover["mediaType"];
     spineIds: string[];
     manifestIds: string[];
+    navigation?: { id: string; href: string; properties: string[] };
     oldCoverId?: string;
     oldCoverPath?: string;
     coverHref: string;
@@ -146,6 +148,15 @@ function normalized(value: string | null | undefined): string {
 
 function tokens(value: string | null): string[] {
   return normalized(value).split(/\s+/).filter(Boolean);
+}
+
+function epub3NavigationItem(items: ManifestRecord[]): ManifestRecord | undefined {
+  const candidates = items.filter(({ properties }) => properties.includes("nav"));
+  const [navigation] = candidates;
+  if (candidates.length === 1 && navigation.path && navigation.mediaType === "application/xhtml+xml"
+      && navigation.properties.filter((property) => property === "nav").length === 1) {
+    return navigation;
+  }
 }
 
 function hasToken(element: Element, namespace: string, name: string, token: string): boolean {
@@ -352,6 +363,18 @@ function analyzeInteriorPage(
   return { supported: true, imagePath: resolved.path, imageHref, imageElement, imageCount: images.length };
 }
 
+function hasCoverPageMarker(document: Document): boolean {
+  const landmarkCoverLinks = new Set(
+    elements(document, XHTML_NS, "nav")
+      .filter((nav) => hasToken(nav, EPUB_NS, "type", "landmarks"))
+      .flatMap((nav) => elements(document, XHTML_NS, "a")
+        .filter((anchor) => nav.contains(anchor) && hasToken(anchor, EPUB_NS, "type", "cover"))),
+  );
+  return Array.from(document.getElementsByTagName("*")).some((element) =>
+    hasToken(element, EPUB_NS, "type", "cover") && !landmarkCoverLinks.has(element),
+  );
+}
+
 function hasDoctype(bytes: Uint8Array): boolean {
   let text: string;
   try {
@@ -437,7 +460,6 @@ export async function discoverEpubCover(
   }
 
   let scannedBytes = 0;
-  const analyzedPages = new Map<string, { document: Document; bytes: Uint8Array; analysis: InteriorPageAnalysis }>();
   let shared = false;
   const spinePaths = Array.from(new Set(book.spine.map(({ path }) => path).filter((path): path is string => Boolean(path))));
   for (const path of spinePaths) {
@@ -453,10 +475,8 @@ export async function discoverEpubCover(
       const { document: page, bytes } = await readXml(reader, path);
       const mutable = !hasDoctype(bytes);
       const analysis = analyzeInteriorPage(page, path, paths, mutable);
-      analyzedPages.set(path, { document: page, bytes, analysis });
       if (analysis.imagePath && analysis.imagePath === library.path) shared = true;
-      if (Array.from(page.getElementsByTagName("*"))
-        .some((element) => hasToken(element, EPUB_NS, "type", "cover"))) {
+      if (hasCoverPageMarker(page)) {
         addCandidate(candidates, path, "epub-type", false);
       }
     } catch {
@@ -482,19 +502,16 @@ export async function discoverEpubCover(
   } else {
     const candidate = Array.from(candidates.values())[0];
     if (!candidate) throw new EpubPackageError("The EPUB interior cover could not be selected.");
-    let analysis = analyzedPages.get(candidate.path)?.analysis;
-    if (!analysis) {
-      const item = itemForPath(book, candidate.path);
-      if (!item || item.mediaType !== "application/xhtml+xml") {
-        analysis = { supported: false, reason: "The referenced interior cover is not an XHTML resource.", imageCount: 0 };
-      } else {
-        try {
-          const { document: page, bytes } = await readXml(reader, candidate.path);
-          analysis = analyzeInteriorPage(page, candidate.path, paths, !hasDoctype(bytes));
-          analyzedPages.set(candidate.path, { document: page, bytes, analysis });
-        } catch {
-          analysis = { supported: false, reason: "The referenced interior cover could not be inspected safely.", imageCount: 0 };
-        }
+    let analysis: InteriorPageAnalysis;
+    const item = itemForPath(book, candidate.path);
+    if (!item || item.mediaType !== "application/xhtml+xml") {
+      analysis = { supported: false, reason: "The referenced interior cover is not an XHTML resource.", imageCount: 0 };
+    } else {
+      try {
+        const { document: page, bytes } = await readXml(reader, candidate.path);
+        analysis = analyzeInteriorPage(page, candidate.path, paths, !hasDoctype(bytes));
+      } catch {
+        analysis = { supported: false, reason: "The referenced interior cover could not be inspected safely.", imageCount: 0 };
       }
     }
     if (scanIncomplete) {
@@ -535,8 +552,11 @@ export async function discoverEpubCover(
   }
   const fixedLayout = hasFixedLayout(document, book);
   if (fixedLayout) reasons.push("Fixed-layout EPUBs are not supported by the cover editor.");
+  const navigationPath = epub3NavigationItem(structure.items)?.path;
+  const hasRequiredNavigation = !book.version.startsWith("3.") || Boolean(navigationPath && paths.has(navigationPath));
+  if (!hasRequiredNavigation) reasons.push(EPUB3_NAV_REQUIRED);
   const supported = library.status !== "ambiguous" && !book.hasEncryption && !book.hasSignatures &&
-    book.protectedPaths.length === 0 && !fixedLayout;
+    book.protectedPaths.length === 0 && !fixedLayout && hasRequiredNavigation;
   return {
     supported,
     reasons: Array.from(new Set(reasons)),
@@ -714,6 +734,10 @@ export async function planEpubCoverMutation(
   const spineIds = direct(structure.spine, "itemref").map((item) => item.getAttribute("idref") ?? "");
   const uniqueIdentifier = uniqueId(document, structure.root, structure.metadata);
   const version = structure.root.getAttribute("version") ?? "";
+  const navigation = version.startsWith("3.") ? epub3NavigationItem(structure.items) : undefined;
+  if (version.startsWith("3.") && (!navigation?.path || reader.size(navigation.path) === undefined)) {
+    fail(EPUB3_NAV_REQUIRED);
+  }
 
   for (const declaration of declarationScan.declarations) {
     if (declaration.marker === "epub3-cover-image" && declaration.item?.element) removeCoverProperty(declaration.item.element);
@@ -787,7 +811,7 @@ export async function planEpubCoverMutation(
 
   writes.unshift({ path: coverPath, bytes: replacement.bytes.slice(), kind: "cover-image" });
   const packageBytes = serializeXml(document);
-  const expectedManifestIds = direct(structure.manifest, "item").map((item) => item.getAttribute("id") ?? "");
+  const expectedManifestIds = [...structure.items.map(({ id }) => id), coverId];
   const plan: EpubCoverMutationPlan = {
     operation: declaredItem ? "replace" : "add",
     packagePath: book.packagePath,
@@ -801,6 +825,7 @@ export async function planEpubCoverMutation(
       mediaType: replacement.mediaType,
       spineIds,
       manifestIds: expectedManifestIds,
+      ...(navigation ? { navigation: { id: navigation.id, href: navigation.href, properties: navigation.properties } } : {}),
       ...(oldCoverId ? { oldCoverId } : {}),
       ...(currentPath ? { oldCoverPath: currentPath } : {}),
       coverHref,
@@ -841,6 +866,15 @@ function assertCoverTarget(document: Document, plan: EpubCoverMutationPlan): str
     const wantedIds = plan.expected.manifestIds;
     if (ids.length !== wantedIds.length || ids.some((id, index) => id !== wantedIds[index])) {
       reasons.push("The manifest entries changed outside the cover plan.");
+    }
+    if (plan.expected.navigation) {
+      const expected = plan.expected.navigation;
+      const actual = epub3NavigationItem(structure.items);
+      if (!actual || actual.id !== expected.id || actual.href !== expected.href ||
+          actual.properties.length !== expected.properties.length ||
+          actual.properties.some((property, index) => property !== expected.properties[index])) {
+        reasons.push("The original EPUB 3 navigation document or its manifest properties changed during cover editing.");
+      }
     }
     const cover = structure.items.find(({ id }) => id === plan.expected.coverId);
     if (!cover || cover.path !== plan.expected.coverPath || cover.href !== plan.expected.coverHref || cover.mediaType !== plan.expected.mediaType) {

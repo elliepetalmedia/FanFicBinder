@@ -1,4 +1,6 @@
 import type { ChapterRef, WorkManifest } from "@/lib/sources/types";
+import { normalizeLanguageTag, type Chapter } from "@/lib/chapter";
+import { isAo3Host, parseAo3WorkId } from "@/lib/sources/ao3";
 
 /**
  * Browser-local binder persistence (IndexedDB, no backend).
@@ -22,13 +24,7 @@ export const BINDER_DEFAULTS = {
 
 export type BinderOutputFormat = "epub" | "reader";
 
-export interface PersistedChapter {
-  id: string;
-  title: string;
-  content: string;
-  wordCount: number;
-  sourceUrl?: string;
-}
+export type PersistedChapter = Chapter;
 
 export interface PersistedCover {
   data: ArrayBuffer;
@@ -37,9 +33,21 @@ export interface PersistedCover {
 }
 
 export interface PersistedWorkImport {
+  /** Optional only in drafts made before operation identities were stored. */
+  runId?: string;
   workUrl: string;
   manifest: WorkManifest;
   status: "in-progress";
+  removedChapterIds?: string[];
+  retryAfter?: { chapterId: string; at: string };
+}
+
+export interface PersistedSequence {
+  runId?: string;
+  pendingUrl: string;
+  visitedUrls: string[];
+  chaptersFetched: number;
+  retryAfterAt?: string;
 }
 
 export interface PersistedBinder {
@@ -48,6 +56,8 @@ export interface PersistedBinder {
   updatedAt: number;
   bookTitle: string;
   authorName: string;
+  authors?: string[];
+  language?: string;
   font: string;
   spacing: string;
   dropCaps: boolean;
@@ -55,11 +65,14 @@ export interface PersistedBinder {
   cover: PersistedCover | null;
   chapters: PersistedChapter[];
   ao3Import: PersistedWorkImport | null;
+  sequence?: PersistedSequence | null;
 }
 
 export interface BinderDraft {
   bookTitle: string;
   authorName: string;
+  authors?: string[];
+  language?: string;
   font: string;
   spacing: string;
   dropCaps: boolean;
@@ -69,6 +82,7 @@ export interface BinderDraft {
   coverMetadataStripped?: boolean;
   chapters: PersistedChapter[];
   ao3Import: PersistedWorkImport | null;
+  sequence?: PersistedSequence | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -83,11 +97,37 @@ function asOptionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+function savedLanguageInput(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 64) return;
+  return normalizeLanguageTag(value) ?? asOptionalString(value);
+}
+
+function stringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return;
+  const entries = Array.from(new Set(value.filter((entry): entry is string => typeof entry === "string" && Boolean(entry.trim()))));
+  return entries.length > 0 ? entries : undefined;
+}
+
+function normalizeSequence(raw: unknown): PersistedSequence | null {
+  if (!isRecord(raw) || !isHttpUrl(raw.pendingUrl) || typeof raw.chaptersFetched !== "number"
+    || !Number.isInteger(raw.chaptersFetched) || raw.chaptersFetched < 0 || raw.chaptersFetched > 50
+    || !Array.isArray(raw.visitedUrls) || raw.visitedUrls.length > 100 || !raw.visitedUrls.every(isHttpUrl)) return null;
+  return {
+    pendingUrl: raw.pendingUrl, chaptersFetched: raw.chaptersFetched, visitedUrls: raw.visitedUrls,
+    runId: asOptionalString(raw.runId),
+    retryAfterAt: retryDeadline(raw.retryAfterAt),
+  };
+}
+
+function retryDeadline(value: unknown): string | undefined {
+  return typeof value === "string" && /^\d{1,256}$/.test(value) ? value : undefined;
+}
+
 function isHttpUrl(value: unknown): value is string {
   if (typeof value !== "string") return false;
   try {
     const parsed = new URL(value);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
   } catch {
     return false;
   }
@@ -109,6 +149,13 @@ function normalizeChapter(raw: unknown): PersistedChapter | null {
   };
   const sourceUrl = asOptionalString(raw.sourceUrl);
   if (sourceUrl) chapter.sourceUrl = sourceUrl;
+  const language = normalizeLanguageTag(raw.language);
+  if (language) chapter.language = language;
+  if (isRecord(raw.ao3Source)) {
+    const workId = asOptionalString(raw.ao3Source.workId);
+    const chapterId = asOptionalString(raw.ao3Source.chapterId);
+    if (workId && chapterId) chapter.ao3Source = { workId, chapterId };
+  }
   return chapter;
 }
 
@@ -149,6 +196,8 @@ function normalizeManifest(raw: unknown): WorkManifest | null {
       author: asString(raw.metadata.author, "Unknown Author"),
       sourceUrl: isHttpUrl(raw.metadata.sourceUrl) ? raw.metadata.sourceUrl : "",
       workId: asOptionalString(raw.metadata.workId),
+      authors: stringList(raw.metadata.authors),
+      language: normalizeLanguageTag(raw.metadata.language),
     },
     chapters,
   };
@@ -159,7 +208,15 @@ function normalizeWorkImport(raw: unknown): PersistedWorkImport | null {
   if (!isHttpUrl(raw.workUrl)) return null;
   const manifest = normalizeManifest(raw.manifest);
   if (!manifest) return null;
-  return { workUrl: raw.workUrl, manifest, status: "in-progress" };
+  const workId = manifest.metadata.workId ?? (isAo3Host(raw.workUrl) ? parseAo3WorkId(raw.workUrl) : null);
+  if (workId) manifest.metadata.workId = workId;
+  const retry = isRecord(raw.retryAfter) ? raw.retryAfter : null;
+  const retryAt = retryDeadline(retry?.at);
+  return {
+    workUrl: raw.workUrl, manifest, status: "in-progress",
+    runId: asOptionalString(raw.runId), removedChapterIds: stringList(raw.removedChapterIds),
+    retryAfter: retryAt && typeof retry?.chapterId === "string" ? { chapterId: retry.chapterId, at: retryAt } : undefined,
+  };
 }
 
 /** Build a versioned snapshot from live binder state. Pure. */
@@ -168,8 +225,10 @@ export function serializeBinder(draft: BinderDraft): PersistedBinder {
     version: PERSISTED_BINDER_VERSION,
     id: "current",
     updatedAt: Date.now(),
-    bookTitle: draft.bookTitle || BINDER_DEFAULTS.bookTitle,
-    authorName: draft.authorName || BINDER_DEFAULTS.authorName,
+    bookTitle: draft.bookTitle,
+    authorName: draft.authorName,
+    authors: stringList(draft.authors),
+    language: savedLanguageInput(draft.language),
     font: draft.font || BINDER_DEFAULTS.font,
     spacing: draft.spacing || BINDER_DEFAULTS.spacing,
     dropCaps: draft.dropCaps,
@@ -183,6 +242,7 @@ export function serializeBinder(draft: BinderDraft): PersistedBinder {
       .map(normalizeChapter)
       .filter((chapter): chapter is PersistedChapter => chapter !== null),
     ao3Import: draft.ao3Import ? normalizeWorkImport(draft.ao3Import) : null,
+    sequence: normalizeSequence(draft.sequence),
   };
 }
 
@@ -215,8 +275,10 @@ export function deserializeBinder(raw: unknown): DeserializeResult {
       version: PERSISTED_BINDER_VERSION,
       id: "current",
       updatedAt,
-      bookTitle: asString(raw.bookTitle, BINDER_DEFAULTS.bookTitle),
-      authorName: asString(raw.authorName, BINDER_DEFAULTS.authorName),
+      bookTitle: typeof raw.bookTitle === "string" ? raw.bookTitle : BINDER_DEFAULTS.bookTitle,
+      authorName: typeof raw.authorName === "string" ? raw.authorName : BINDER_DEFAULTS.authorName,
+      authors: stringList(raw.authors),
+      language: savedLanguageInput(raw.language),
       font: asString(raw.font, BINDER_DEFAULTS.font),
       spacing: asString(raw.spacing, BINDER_DEFAULTS.spacing),
       dropCaps: raw.dropCaps === true,
@@ -224,6 +286,7 @@ export function deserializeBinder(raw: unknown): DeserializeResult {
       cover: normalizeCover(raw.cover),
       chapters,
       ao3Import: normalizeWorkImport(raw.ao3Import),
+      sequence: normalizeSequence(raw.sequence),
     },
     newerVersion: false,
   };
@@ -270,11 +333,38 @@ export function collectSourceUrls(chapters: Array<{ sourceUrl?: string }>): Set<
 const DB_NAME = "fanficbinder";
 const DB_STORE = "binder";
 const DB_KEY = "current";
+const DATABASE_VERSION = 2;
+const RECORD_VERSION = 2;
 
-export type PersistResult = { ok: true } | { ok: false; reason: string };
+interface DraftRecord {
+  storageVersion: typeof RECORD_VERSION;
+  revision: string;
+  snapshot: PersistedBinder | null;
+}
+
+// null identifies the pre-revision slot (including a legacy v1 draft).
+type Revision = string | null;
+
+function readCurrent(raw: unknown): { revision: Revision; snapshot: PersistedBinder | null; newerVersion: boolean } {
+  const unreadable = { revision: null, snapshot: null, newerVersion: true } as const;
+  if (raw == null) return { revision: null, snapshot: null, newerVersion: false };
+  if (!isRecord(raw)) return unreadable;
+  if ("storageVersion" in raw) {
+    if (raw.storageVersion !== RECORD_VERSION || typeof raw.revision !== "string"
+      || (raw.snapshot !== null && (!isRecord(raw.snapshot) || raw.snapshot.version !== PERSISTED_BINDER_VERSION))) {
+      return unreadable;
+    }
+    return { revision: raw.revision, ...deserializeBinder(raw.snapshot) };
+  }
+  const legacy = raw.version === undefined && (Array.isArray(raw.chapters) || typeof raw.bookTitle === "string");
+  if (raw.version !== PERSISTED_BINDER_VERSION && !legacy) return unreadable;
+  return { revision: null, ...deserializeBinder(raw) };
+}
+
+export type PersistResult = { ok: true; revision: string } | { ok: false; reason: string };
 
 export type LoadResult =
-  | { ok: true; snapshot: PersistedBinder | null; newerVersion: boolean }
+  | { ok: true; snapshot: PersistedBinder | null; newerVersion: boolean; revision: Revision }
   | { ok: false; reason: string };
 
 export function isPersistenceAvailable(): boolean {
@@ -290,16 +380,27 @@ function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, PERSISTED_BINDER_VERSION);
+    const request = indexedDB.open(DB_NAME, DATABASE_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(DB_STORE)) {
         db.createObjectStore(DB_STORE);
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    let blocked = false;
+    request.onsuccess = () => {
+      const db = request.result;
+      if (blocked) db.close();
+      else {
+        db.onversionchange = () => db.close();
+        resolve(db);
+      }
+    };
     request.onerror = () => reject(request.error ?? new Error("Could not open local binder storage."));
-    request.onblocked = () => reject(new Error("Local binder storage is blocked by another tab."));
+    request.onblocked = () => {
+      blocked = true;
+      reject(new Error("Local binder storage is blocked by another tab."));
+    };
   });
 }
 
@@ -307,59 +408,66 @@ async function withStore<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore
   const db = await openDatabase();
   try {
     const transaction = db.transaction(DB_STORE, mode);
-    const result = await fn(transaction.objectStore(DB_STORE));
-    await new Promise<void>((resolve, reject) => {
+    const complete = new Promise<void>((resolve, reject) => {
       transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error ?? new Error("Local binder storage write failed."));
-      transaction.onabort = () => reject(transaction.error ?? new Error("Local binder storage write was aborted."));
+      transaction.onabort = () => reject(transaction.error ?? new Error("Local binder storage transaction was aborted."));
     });
+    const [result] = await Promise.all([fn(transaction.objectStore(DB_STORE)), complete]);
     return result;
   } finally {
     db.close();
   }
 }
-
 function toReason(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return "Local binder storage is unavailable in this browser.";
 }
 
-export async function saveBinderSnapshot(snapshot: PersistedBinder): Promise<PersistResult> {
-  if (!isPersistenceAvailable()) {
-    return { ok: false, reason: "Local binder storage is unavailable in this browser." };
-  }
+async function replaceBinderSnapshot(snapshot: PersistedBinder | null, expected: Revision | undefined): Promise<PersistResult> {
+  if (!isPersistenceAvailable()) return { ok: false, reason: "Local binder storage is unavailable in this browser." };
+  if (expected === undefined) return { ok: false, reason: "Read the saved binder before changing it." };
   try {
-    await withStore("readwrite", (store) => requestToPromise(store.put(snapshot, DB_KEY)));
-    return { ok: true };
+    return await withStore("readwrite", (store) => new Promise<PersistResult>((resolve, reject) => {
+      const read = store.get(DB_KEY);
+      read.onerror = () => reject(read.error);
+      read.onsuccess = () => {
+        const current = readCurrent(read.result);
+        if (current.newerVersion) {
+          resolve({ ok: false, reason: "This browser has a saved binder in an unsupported format." });
+          return;
+        }
+        if (current.revision !== expected) {
+          resolve({ ok: false, reason: "Another tab changed the saved binder. Your edits are still open in this tab." });
+          return;
+        }
+        try {
+          const revision = crypto.randomUUID();
+          const record: DraftRecord = { storageVersion: RECORD_VERSION, revision, snapshot };
+          void requestToPromise(store.put(record, DB_KEY)).then(() => resolve({ ok: true, revision }), reject);
+        } catch (error) {
+          reject(error);
+        }
+      };
+    }));
   } catch (error) {
     return { ok: false, reason: toReason(error) };
   }
+}
+
+export function saveBinderSnapshot(snapshot: PersistedBinder, expected?: Revision): Promise<PersistResult> {
+  return replaceBinderSnapshot(snapshot, expected);
 }
 
 export async function loadBinderSnapshot(): Promise<LoadResult> {
-  if (!isPersistenceAvailable()) {
-    return { ok: false, reason: "Local binder storage is unavailable in this browser." };
-  }
+  if (!isPersistenceAvailable()) return { ok: false, reason: "Local binder storage is unavailable in this browser." };
   try {
     const raw = await withStore("readonly", (store) => requestToPromise(store.get(DB_KEY)));
-    if (raw === undefined || raw === null) {
-      return { ok: true, snapshot: null, newerVersion: false };
-    }
-    const { snapshot, newerVersion } = deserializeBinder(raw);
-    return { ok: true, snapshot, newerVersion };
+    return { ok: true, ...readCurrent(raw) };
   } catch (error) {
     return { ok: false, reason: toReason(error) };
   }
 }
 
-export async function clearBinderSnapshot(): Promise<PersistResult> {
-  if (!isPersistenceAvailable()) {
-    return { ok: false, reason: "Local binder storage is unavailable in this browser." };
-  }
-  try {
-    await withStore("readwrite", (store) => requestToPromise(store.delete(DB_KEY)));
-    return { ok: true };
-  } catch (error) {
-    return { ok: false, reason: toReason(error) };
-  }
+export function clearBinderSnapshot(expected?: Revision): Promise<PersistResult> {
+  return replaceBinderSnapshot(null, expected);
 }

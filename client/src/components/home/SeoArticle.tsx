@@ -16,7 +16,7 @@ export function SeoArticle() {
           Most story pages are designed for browsers, not e-readers. FanFicBinder uses readability extraction to remove sidebars, ads, and comments where possible, leaving the chapter text for EPUB packaging.
         </p>
         <p className="leading-relaxed mb-4">
-          Use sequence fetching to collect multiple chapters in a row from supported sites such as AO3 or Royal Road, with Manual Entry available when a source blocks automated fetching.
+          Use AO3 whole-work import or sequence fetching on supported sites. Add Royal Road chapters and other manually copied text through Manual Entry.
         </p>
         <p className="leading-relaxed mb-4">
           <strong>Reader Mode HTML:</strong> Prefer listening? Export your binder as a simple HTML file optimized for text-to-speech tools such as Edge Read Aloud, Safari Listen to Page, Speechify, or Voice Dream Reader.

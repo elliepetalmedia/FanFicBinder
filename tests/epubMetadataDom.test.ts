@@ -44,7 +44,7 @@ function mutate(document: Document, patch: EpubMetadataPatch) {
 test("edits a refined main title and normal authors while preserving protected EPUB 3 metadata", () => {
   const originalDoc = fixture(`
     <dc:title xmlns:dc="${DC}" id="subtitle">Volume One</dc:title>
-    <dc:title xmlns:dc="${DC}" id="main">Old Title</dc:title>
+    <dc:title xmlns:dc="${DC}" id="main" xml:lang="en">Old Title</dc:title>
     <pkg:meta refines="#subtitle" property="title-type">subtitle</pkg:meta>
     <pkg:meta refines="#main" property="title-type">main</pkg:meta>
     <dc:creator xmlns:dc="${DC}" id="author">Alex Example</dc:creator>
@@ -58,8 +58,15 @@ test("edits a refined main title and normal authors while preserving protected E
     title: "新しい & title", authors: ["Zoë Example", "Second Author"], publisher: "New Publisher", language: "zh-Hant",
   });
   assert.deepEqual(original.authors, ["Alex Example", "Second Author"]);
+  assert.equal(original.displayTitle, "Volume One", "package display uses the first title");
+  assert.equal(original.title, "Old Title", "the explicit main refinement identifies the edit target");
   assert.equal(original.descriptionHasMarkup, true);
   assert.equal(edited.querySelector('[id="main"]')?.textContent, "新しい & title");
+  assert.equal(edited.querySelector('[id="main"]')?.getAttribute("xml:lang"), "en");
+  assert.deepEqual(Array.from(edited.getElementsByTagNameNS(DC, "title"), (title) => title.textContent), [
+    "Volume One",
+    "新しい & title",
+  ]);
   assert.equal(edited.querySelector('[id="subtitle"]')?.textContent, "Volume One");
   assert.equal(edited.querySelector('[id="editor"]')?.textContent, "Editor Name");
   assert.equal(edited.querySelector('[id="author"]')?.textContent, "Zoë Example");
@@ -149,4 +156,44 @@ test("preserves EPUB 2 role, date, and namespace semantics", () => {
   assert.match(xml, /name="calibre:series_index" content="2.5"/);
   assert.match(xml, /Original/);
   assert.doesNotMatch(xml, /dcterms:modified|belongs-to-collection/);
+});
+
+test("refreshes the package timestamp while preserving resource-refined timestamps", () => {
+  const doc = fixture(`
+    <dc:title xmlns:dc="${DC}">Book</dc:title>
+    <pkg:meta refines="#chapter" property="dcterms:modified">2024-01-01T01:00:00Z</pkg:meta>
+    <pkg:meta refines="#chapter" property="dcterms:modified" xml:lang="fr">2024-02-02T02:00:00Z</pkg:meta>`);
+
+  const { edited } = mutate(doc, { publisher: "New Publisher" });
+  const timestamps = Array.from(edited.getElementsByTagNameNS(OPF, "meta"))
+    .filter((meta) => meta.getAttribute("property") === "dcterms:modified");
+  const packageTimestamp = timestamps.find((meta) => !meta.hasAttribute("refines"));
+  const refinedTimestamps = timestamps.filter((meta) => meta.hasAttribute("refines"));
+
+  assert.match(packageTimestamp?.textContent ?? "", /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  assert.deepEqual(refinedTimestamps.map((meta) => meta.textContent), [
+    "2024-01-01T01:00:00Z",
+    "2024-02-02T02:00:00Z",
+  ]);
+});
+
+test("displays the first ambiguous language title and permits unrelated metadata edits", () => {
+  const doc = fixture(`
+    <dc:title xmlns:dc="${DC}" id="english" xml:lang="en">English title</dc:title>
+    <dc:title xmlns:dc="${DC}" id="french" xml:lang="fr">Titre français</dc:title>
+    <pkg:meta refines="#english" property="alternate-script" xml:lang="ja">英語タイトル</pkg:meta>`);
+  const original = readEpubEditableMetadata(doc, "3.0");
+
+  assert.equal(original.title, "English title");
+  assert.equal(original.displayTitle, "English title");
+  assert.equal(original.editable.title, false);
+  assert.throws(() => applyEpubMetadataChanges(doc, original, { title: "Changed title" }), EpubMetadataError);
+
+  const { edited } = mutate(doc, { publisher: "New Publisher" });
+  const titles = Array.from(edited.getElementsByTagNameNS(DC, "title"));
+  assert.deepEqual(titles.map((title) => [title.textContent, title.getAttribute("xml:lang"), title.id]), [
+    ["English title", "en", "english"],
+    ["Titre français", "fr", "french"],
+  ]);
+  assert.equal(edited.querySelector('[refines="#english"][property="alternate-script"]')?.textContent, "英語タイトル");
 });

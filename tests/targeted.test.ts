@@ -19,7 +19,7 @@ import { runEpubPackageTests } from "./epubPackage.test";
 import { runEpubMetadataValidationTests } from "./epubMetadata.test";
 import { COVER_TEMPLATES } from "../client/src/lib/coverStudioTemplates";
 
-import { countWords, escapeXml, plainTextToChapterContent } from "../client/src/lib/chapter";
+import { countChapterWords, countWords, escapeXml, plainTextToChapterContent } from "../client/src/lib/chapter";
 import { CONVERTER_HANDOFF_MAX_AGE_MS, CONVERTER_HANDOFF_STORAGE_KEY, CONVERTER_PATH, consumeConverterHandoff, storeConverterHandoff } from "../client/src/lib/converterHandoff";
 import {
   appendUniqueChapter,
@@ -42,7 +42,9 @@ import {
 } from "../client/src/lib/importer/workImporter";
 import {
   detectAo3AccessGate,
+  extractAo3ChapterSections,
   isAo3WorkUrl,
+  normalizeAo3ChapterUrl,
   normalizeAo3WorkUrl,
   parseAo3Chapter,
   parseAo3Manifest,
@@ -58,6 +60,7 @@ import {
   resolveAllowedTarget,
 } from "../shared/proxy-fetch";
 import { createHandler } from "../functions/proxy.js";
+import { ProxyFetchError } from "../client/src/lib/fetch/proxyContract";
 import { getCanonicalPageUrl, getCanonicalPath } from "../client/src/lib/publicUrls";
 import { applyNotFoundSeo, applySeoRoute } from "../client/src/hooks/useSEO";
 import { tools, featuredAdditionalTools } from "../client/src/lib/tools";
@@ -73,15 +76,43 @@ import {
 } from "../client/src/lib/seo";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const { JSDOM: ParserJSDOM } = createRequire(import.meta.url)("jsdom") as {
+  JSDOM: new (markup: string) => { window: { DOMParser: typeof DOMParser } };
+};
+const parserDom = new ParserJSDOM("");
+Object.defineProperty(globalThis, "DOMParser", {
+  value: parserDom.window.DOMParser,
+  configurable: true,
+  writable: true,
+});
 
 function testChapterHelpers() {
   assert.equal(countWords("  one two\nthree  "), 3);
   assert.equal(countWords(""), 0);
+  const html = "<div>First <em>bold</em> &amp; bright story.</div><div>Second&nbsp;block</div>" +
+    "<script>hidden script words</script><p hidden>hidden attribute words</p>" +
+    "<p>café 東京 😀</p><p>last<span style=\"display: none\"> invisible</span> word" +
+    "<span aria-hidden=\"true\"> marked</span></p>";
+  assert.equal(countChapterWords(html), 13);
+  assert.equal(
+    countChapterWords('<p>Visible <span style="opacity: 0.5">text remains</span><span style="opacity: 0">hidden text</span></p>'),
+    3,
+  );
   assert.equal(escapeXml(`<tag attr="x">&'`), "&lt;tag attr=&quot;x&quot;&gt;&amp;&apos;");
   assert.equal(
     plainTextToChapterContent("First paragraph\n\n<script>alert(1)</script>"),
     "<p>First paragraph</p><p>&lt;script&gt;alert(1)&lt;/script&gt;</p>",
   );
+}
+
+function testChapterHtmlCountFallback() {
+  const parser = globalThis.DOMParser;
+  Object.defineProperty(globalThis, "DOMParser", { value: undefined, configurable: true });
+  try {
+    assert.equal(countChapterWords("<p>Alpha&nbsp;beta &amp; &#x03C0;</p><script>hidden words</script><div>last</div>"), 5);
+  } finally {
+    Object.defineProperty(globalThis, "DOMParser", { value: parser, configurable: true, writable: true });
+  }
 }
 
 function testSanitizerFallback() {
@@ -245,9 +276,110 @@ function testAo3ChapterExtraction() {
   assert.equal(single.title, "Only Chapter");
 
   assert.equal(parseAo3Chapter(readFixture("ao3/malformed.html")), null);
+  assert.equal(parseAo3Chapter('<div class="userstuff">FOOTER TEXT IS NOT A CHAPTER</div>'), null);
   assert.equal(parseAo3Chapter(""), null);
   assert.equal(detectAo3AccessGate(readFixture("ao3/gated-login.html")), "login-required");
   assert.equal(detectAo3AccessGate(readFixture("ao3/chapter1.html")), null);
+}
+
+async function testAo3StructuredExtraction() {
+  const html = readFixture("ao3/full-work-nested.html");
+  const sections = extractAo3ChapterSections(html);
+  assert.deepEqual(sections.map((section) => section.chapterId), ["22222", "33333", "11111"]);
+  assert.equal(sections[0].title, "Second in source order");
+  assert.match(sections[0].content, /NESTED SECOND PARAGRAPH/);
+  assert.match(sections[0].content, /SECOND CHAPTER AFTER INNER DIV/);
+  assert.doesNotMatch(sections.map((section) => section.content).join(" "), /SUMMARY MUST NOT BE IMPORTED/);
+
+  const metadata = parseAo3Metadata(html);
+  assert.deepEqual(metadata?.authors, ["Writer One", "Writer Two"]);
+  assert.equal(metadata?.author, "Writer One");
+  assert.equal(metadata?.language, "ja");
+  assert.equal(parseAo3Metadata(readFixture("ao3/work.html"))?.language, null);
+
+  const ordinalChapter = '<div id="chapters"><div class="chapter" id="chapter-1">' +
+    '<div class="chapter preface"><h3 class="title"><a href="/works/12345/chapters/111">Chapter One</a></h3></div>' +
+    '<div class="userstuff"><p>Ordinal wrapper content.</p></div></div></div>';
+  assert.equal(extractAo3ChapterSections(ordinalChapter, "12345")[0].chapterId, "111");
+  const wrongWorkChapter = ordinalChapter.replace("/works/12345/chapters/111", "/works/999/chapters/111");
+  assert.equal(extractAo3ChapterSections(wrongWorkChapter, "12345").length, 0);
+  const wrongHostChapter = ordinalChapter.replace("/works/12345/chapters/111", "https://example.test/works/12345/chapters/111");
+  assert.equal(extractAo3ChapterSections(wrongHostChapter, "12345").length, 0);
+  const reorderedWrapperIdentity = ordinalChapter
+    .replace('id="chapter-1"', 'id="chapter-222"')
+    .replace("/chapters/111", "/chapters/333");
+  assert.equal(extractAo3ChapterSections(reorderedWrapperIdentity, "12345")[0].chapterId, "333");
+
+  const foreignLinks = '<div id="workskin"><ol class="chapter index group">' +
+    '<li><a href="https://archiveofourown.org/works/999/chapters/123">Other work</a></li>' +
+    '</ol><div class="notes"><a href="/works/12345/chapters/456">Unrelated link</a></div></div>';
+  assert.equal(parseAo3Manifest(foreignLinks, "https://archiveofourown.org/works/12345"), null);
+  assert.equal(
+    normalizeAo3ChapterUrl("https://archiveofourown.org/works/999/chapters/123", "12345"),
+    "https://archiveofourown.org/works/999/chapters/123",
+  );
+  const storyIndex = '<div id="workskin"><div id="chapters"><div class="chapter" id="chapter-1">' +
+    '<div class="userstuff"><ol class="chapter index"><li><a href="/works/12345/chapters/456">Story text link</a></li>' +
+    '</ol></div></div></div></div>';
+  assert.equal(parseAo3Manifest(storyIndex, "https://archiveofourown.org/works/12345"), null);
+  assert.equal(
+    normalizeAo3WorkUrl("https://archiveofourown.org/works/12345"),
+    "https://archiveofourown.org/works/12345",
+  );
+
+  const manifest = {
+    metadata: { title: "Nested Fixture Work", author: "Writer One", authors: metadata?.authors, language: "ja", workId: "12345", sourceUrl: "https://archiveofourown.org/works/12345" },
+    chapters: [
+      { id: "11111", url: "https://archiveofourown.org/works/12345/chapters/11111", title: "Manifest first", order: 1 },
+      { id: "22222", url: "https://archiveofourown.org/works/12345/chapters/22222", title: "Manifest second", order: 2 },
+      { id: "33333", url: "https://archiveofourown.org/works/12345/chapters/33333", title: "Manifest third", order: 3 },
+    ],
+  };
+  const imported = await importAo3WorkChapters(manifest, async (url) => ({
+    content: html,
+    effectiveUrl: url + "?resolved=1",
+  }));
+  assert.deepEqual(imported.imported.map((chapter) => chapter.chapterId), ["11111", "22222", "33333"]);
+  assert.match(imported.imported[0].content, /FIRST DISTINCTIVE CHAPTER/);
+  assert.match(imported.imported[1].content, /NESTED SECOND PARAGRAPH/);
+  assert.match(imported.imported[2].content, /THIRD DISTINCTIVE CHAPTER/);
+  assert.equal(imported.imported[0].sourceUrl, manifest.chapters[0].url + "?resolved=1");
+  assert.equal(imported.imported[0].language, "ja");
+
+  const mismatch = await importAo3WorkChapters(
+    { ...manifest, chapters: [manifest.chapters[0]] },
+    async () => readFixture("ao3/chapter2.html"),
+  );
+  assert.equal(mismatch.imported.length, 0);
+  assert.match(mismatch.failed[0].error, /verifiable match/);
+
+  const partial = await importAo3WorkChapters(
+    { ...manifest, chapters: [manifest.chapters[1]] },
+    async (url) => ({ content: readFixture("ao3/chapter2.html"), effectiveUrl: url }),
+  );
+  assert.equal(partial.imported.length, 1);
+  assert.equal(partial.imported[0].chapterId, "22222");
+  assert.match(partial.imported[0].content, /Middle chapter body text/);
+
+  const workWithoutChapterTitle = '<div id="workskin"><div class="preface"><h2 class="title heading">Known Work Name</h2></div>' +
+    '<div id="chapters"><div class="chapter" id="chapter-456"><div class="userstuff"><p>Only story text.</p></div></div></div></div>';
+  const singleWork = await fetchAo3WorkManifest("https://archiveofourown.org/works/456", async () => workWithoutChapterTitle);
+  assert.equal(singleWork.chapters[0].title, "Known Work Name");
+  assert.equal(singleWork.chapters[0].id, "work-456");
+
+  await assert.rejects(
+    fetchAo3WorkManifest("https://archiveofourown.org/works/12345", async () => ({
+      content: html,
+      effectiveUrl: "https://example.test/works/12345",
+    })),
+    /does not match the requested work/,
+  );
+  const redirectedChapter = await importAo3WorkChapters(
+    { ...manifest, chapters: [manifest.chapters[0]] },
+    async (url) => ({ content: html, effectiveUrl: "https://archiveofourown.org/works/999/chapters/11111" }),
+  );
+  assert.equal(redirectedChapter.imported.length, 0);
+  assert.match(redirectedChapter.failed[0].error, /does not match the requested work/);
 }
 
 function testAdapterRouting() {
@@ -257,8 +389,9 @@ function testAdapterRouting() {
   assert.equal(getAdapterForUrl("https://www.royalroad.com/fiction/1/x/chapter/2").id, "generic");
   assert.equal(supportsWholeWork("https://archiveofourown.org/works/12345"), true);
   assert.equal(supportsWholeWork("https://example.com/story/1"), false);
-  assert.equal(isRetryableImportError(new Error("HTTP 429")), true);
-  assert.equal(isRetryableImportError(new Error("HTTP 503")), true);
+  assert.equal(isRetryableImportError(new ProxyFetchError("Too many requests", 429, "upstream_rate_limit", 0)), true);
+  assert.equal(isRetryableImportError(new ProxyFetchError("Unavailable", 503, "transient", null)), true);
+  assert.equal(isRetryableImportError(new Error("HTTP 429")), false);
   assert.equal(isRetryableImportError(new Error("Work not found")), false);
 }
 
@@ -300,6 +433,12 @@ async function testAo3Importer() {
   });
   assert.equal(resume.imported.length, 0);
   assert.equal(resume.failed.length, 0);
+  const skipped = await importAo3WorkChapters(manifest, trackingFetch, {
+    delayMs: 0,
+    skippedChapterIds: new Set(["11111", "22222", "33333"]),
+  });
+  assert.equal(skipped.imported.length, 0);
+  assert.equal(skipped.failed.length, 0);
 
   // Retry: a transient 429 on chapter 2 succeeds on the second attempt,
   // and chapters 1 + 3 are preserved.
@@ -307,7 +446,9 @@ async function testAo3Importer() {
   const flakyFetch = async (url: string) => {
     if (url.endsWith("/chapters/22222")) {
       chapter2Attempts++;
-      if (chapter2Attempts === 1) throw new Error("HTTP 429 Too Many Requests");
+      if (chapter2Attempts === 1) {
+        throw new ProxyFetchError("Too many requests", 429, "upstream_rate_limit", 0);
+      }
     }
     return fetchHtml(url);
   };
@@ -325,6 +466,74 @@ async function testAo3Importer() {
   assert.equal(partial.imported.length, 2);
   assert.equal(partial.failed.length, 1);
   assert.equal(partial.failed[0].url, "https://archiveofourown.org/works/12345/chapters/22222");
+
+  const retryManifest = { ...manifest, chapters: [manifest.chapters[1]] };
+  const retryAfterAt = String(Date.now() + 120_000);
+  let retryDeadline: { chapterId: string; at: string } | undefined;
+  let throttledAttempts = 0;
+  const paused = await importAo3WorkChapters(retryManifest, async () => {
+    throttledAttempts++;
+    throw new ProxyFetchError("Slow down", 429, "upstream_rate_limit", 120_000, retryAfterAt);
+  }, {
+    delayMs: 0,
+    onRetryDeadline: (chapterId, at) => { retryDeadline = { chapterId, at }; },
+  });
+  assert.equal(paused.paused, true);
+  assert.equal(paused.retryAfter?.at, retryAfterAt);
+  assert.deepEqual(retryDeadline, { chapterId: "22222", at: retryAfterAt });
+  assert.equal(throttledAttempts, 1);
+
+  const hugeRetryAt = "9".repeat(131);
+  const hugePause = await importAo3WorkChapters(retryManifest, async () => {
+    throw new ProxyFetchError("Long wait", 429, "upstream_rate_limit", Number.POSITIVE_INFINITY, hugeRetryAt);
+  }, { delayMs: 0 });
+  assert.equal(hugePause.paused, true);
+  assert.equal(hugePause.retryAfter?.at, hugeRetryAt);
+  let hugeWaitRequests = 0;
+  const hugeWaitHeld = await importAo3WorkChapters(retryManifest, async () => {
+    hugeWaitRequests++;
+    return readFixture("ao3/chapter2.html");
+  }, { delayMs: 0, retryAfter: hugePause.retryAfter });
+  assert.equal(hugeWaitHeld.paused, true);
+  assert.equal(hugeWaitRequests, 0);
+
+  let prematureAttempts = 0;
+  const stillPaused = await importAo3WorkChapters(retryManifest, async () => {
+    prematureAttempts++;
+    return readFixture("ao3/chapter2.html");
+  }, { retryAfter: paused.retryAfter, delayMs: 0 });
+  assert.equal(stillPaused.paused, true);
+  assert.equal(prematureAttempts, 0);
+
+  const resumedAfterDeadline = await importAo3WorkChapters(retryManifest, async (url) => ({
+    content: readFixture("ao3/chapter2.html"),
+    effectiveUrl: url,
+  }), {
+    retryAfter: { chapterId: "22222", at: "1" },
+    delayMs: 0,
+  });
+  assert.equal(resumedAfterDeadline.paused, false);
+  assert.equal(resumedAfterDeadline.imported[0].chapterId, "22222");
+
+  const cumulativeManifest = { ...manifest, chapters: manifest.chapters.slice(0, 2) };
+  let firstChapterAttempts = 0;
+  let secondChapterAttempts = 0;
+  const cumulativePause = await importAo3WorkChapters(cumulativeManifest, async (url) => {
+    if (url.endsWith("/chapters/11111")) {
+      firstChapterAttempts++;
+      if (firstChapterAttempts === 1) {
+        const at = String(Date.now() + 50);
+        throw new ProxyFetchError("Brief wait", 429, "upstream_rate_limit", 50, at);
+      }
+      return readFixture("ao3/chapter1.html");
+    }
+    secondChapterAttempts++;
+    throw new ProxyFetchError("Longer wait", 429, "upstream_rate_limit", 9_975, String(Date.now() + 9_975));
+  }, { delayMs: 0 });
+  assert.equal(firstChapterAttempts, 2);
+  assert.equal(secondChapterAttempts, 1);
+  assert.equal(cumulativePause.imported.length, 1);
+  assert.equal(cumulativePause.paused, true);
 
   // Cancellation keeps already-imported chapters and stops further fetches.
   const controller = new AbortController();
@@ -524,17 +733,23 @@ function testRelatedGuideRoutes() {
 function testCorrectedGuideClaims() {
   const webSerialHtml = readRouteHtml(seoRoutes.webSerialToEpub.path);
   assert.match(webSerialHtml, /Automated sequence limit/);
-  assert.match(webSerialHtml, /51 chapters/);
+  assert.match(webSerialHtml, /fetches up to 50 chapters/);
+  assert.match(webSerialHtml, /Resume Chapter Sequence/);
+  assert.doesNotMatch(webSerialHtml, /51 chapters/);
   assert.doesNotMatch(webSerialHtml, /There is no single chapter limit/);
 
+  const royalRoadHtml = readRouteHtml(seoRoutes.royalRoadToEpub.path);
+  assert.match(royalRoadHtml, /Royal Road chapters use Manual Entry/);
+  assert.match(royalRoadHtml, /Add Custom Chapter/);
+  assert.doesNotMatch(royalRoadHtml, /use sequence fetching|Paste the chapter URL/i);
+
   const ao3Html = readRouteHtml(seoRoutes.ao3ToEpub.path);
-  assert.match(ao3Html, /no reordering controls/);
-  assert.match(ao3Html, /Do not run Import All after a manual addition/);
-  assert.doesNotMatch(ao3Html, /add the remaining chapters with Manual Entry in order/);
-  assert.match(ao3Html, /If you are still in the same session, click Import All again/);
-  assert.match(ao3Html, /Resume Import to restore the preview, and then click Import All/);
-  assert.match(ao3Html, /Resume Import on its own does not fetch chapters/);
-  assert.doesNotMatch(ao3Html, /continue from there with Resume Import/);
+  assert.match(ao3Html, /chapter 2 goes between them/);
+  assert.match(ao3Html, /Resume skips queued chapters and chapters you removed/);
+  assert.match(ao3Html, /Existing entries keep their relative order/);
+  assert.match(ao3Html, /A manual entry has no AO3 chapter identity/);
+  assert.match(ao3Html, /choose Resume AO3 Import to continue/);
+  assert.doesNotMatch(ao3Html, /start a new binder and import the whole work again/);
 
   const readOfflineHtml = readRouteHtml(seoRoutes.readFanfictionOffline.path);
   assert.match(readOfflineHtml, /Listening offline is different/);
@@ -1435,6 +1650,7 @@ await runEpubContentTests();
 await runEpubPackageTests();
 runEpubMetadataValidationTests();
 testChapterHelpers();
+testChapterHtmlCountFallback();
 testSanitizerFallback();
 await testProxySecurityBoundaries();
 testFetchUrlValidation();
@@ -1443,6 +1659,7 @@ testAo3Normalization();
 testAo3Metadata();
 testAo3Manifest();
 testAo3ChapterExtraction();
+await testAo3StructuredExtraction();
 testAdapterRouting();
 await testAo3Importer();
 testBinderSerialization();

@@ -9,6 +9,10 @@
 export interface WorkMetadata {
   title: string;
   author: string;
+  /** All source authors in display order, including an explicit anonymous name. */
+  authors?: string[];
+  /** Validated source language tag, when the page declares a recognized language. */
+  language?: string;
   workId?: string;
   sourceUrl: string;
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { deflateSync } from "node:zlib";
-import { countEpubWords, EPUB_CONTENT_LIMITS, inspectSafeRasterHeader } from "../client/src/lib/epubContent";
+import { countEpubWords, createSafeCoverThumbnail, EPUB_CONTENT_LIMITS, inspectSafeRasterHeader } from "../client/src/lib/epubContent";
 
 function concatBytes(parts: readonly Uint8Array[]): Uint8Array {
   const length = parts.reduce((total, part) => total + part.byteLength, 0);
@@ -32,7 +32,7 @@ function pngChunk(name: string, data: Uint8Array): Uint8Array {
   return concatBytes([writeUint32BE(data.byteLength), nameBytes, data, writeUint32BE(crc32(crcInput))]);
 }
 
-function makePng(width: number, height: number, animated = false): Uint8Array {
+function makePng(width: number, height: number, animated = false, colorProfile?: Uint8Array): Uint8Array {
   const header = new Uint8Array(13);
   header.set(writeUint32BE(width), 0);
   header.set(writeUint32BE(height), 4);
@@ -45,6 +45,11 @@ function makePng(width: number, height: number, animated = false): Uint8Array {
     Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a),
     pngChunk("IHDR", header),
   ];
+  if (colorProfile) {
+    parts.push(pngChunk("iCCP", concatBytes([
+      new TextEncoder().encode("bounded-profile"), Uint8Array.of(0, 0), colorProfile,
+    ])));
+  }
   if (animated) parts.push(pngChunk("acTL", Uint8Array.of(0, 0, 0, 1, 0, 0, 0, 0)));
   parts.push(pngChunk("IDAT", new Uint8Array(deflateSync(pixels))));
   parts.push(pngChunk("IEND", new Uint8Array()));
@@ -129,4 +134,63 @@ export async function runEpubContentTests(): Promise<void> {
   assert.throws(() => inspectSafeRasterHeader(makeWebp(1, 1, true)), /Animated/);
   assert.throws(() => inspectSafeRasterHeader(new Uint8Array(EPUB_CONTENT_LIMITS.maxCoverBytes + 1)), /size limit/);
   assert.throws(() => inspectSafeRasterHeader(Uint8Array.of(0x89, 0x50, 0x4e, 0x47)), /unsupported/);
+
+  const originalDecoder = Object.getOwnPropertyDescriptor(globalThis, "createImageBitmap");
+  let decoderCalls = 0;
+  Object.defineProperty(globalThis, "createImageBitmap", {
+    configurable: true,
+    value: async () => {
+      decoderCalls += 1;
+      throw new Error("native image decoder should not run");
+    },
+  });
+  try {
+    const invalidProfile = new Uint8Array(deflateSync(Uint8Array.of(1, 2, 3)));
+    const preview = await createSafeCoverThumbnail(makePng(1, 1, false, invalidProfile));
+    assert.equal(decoderCalls, 0);
+    assert.match(preview.note ?? "", /could not be decoded safely/);
+  } finally {
+    if (originalDecoder) Object.defineProperty(globalThis, "createImageBitmap", originalDecoder);
+    else Reflect.deleteProperty(globalThis, "createImageBitmap");
+  }
+
+  const profile = new Uint8Array(128);
+  profile.set(Uint8Array.of(0, 0, 0, 128));
+  profile.set(new TextEncoder().encode("acsp"), 36);
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const originalPreviewDecoder = Object.getOwnPropertyDescriptor(globalThis, "createImageBitmap");
+  let previewDecoderCalls = 0;
+  let closeCount = 0;
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ({ drawImage() {} }),
+    toBlob(callback: BlobCallback) {
+      callback(new Blob(["thumbnail"], { type: "image/png" }));
+    },
+  } as unknown as HTMLCanvasElement;
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    value: { createElement: () => canvas },
+  });
+  Object.defineProperty(globalThis, "createImageBitmap", {
+    configurable: true,
+    value: async () => {
+      previewDecoderCalls += 1;
+      return { width: 1, height: 1, close: () => closeCount++ } as unknown as ImageBitmap;
+    },
+  });
+  try {
+    const preview = await createSafeCoverThumbnail(makePng(1, 1, false, new Uint8Array(deflateSync(profile))));
+    assert.equal(previewDecoderCalls, 1);
+    assert.ok(preview.blob instanceof Blob);
+    assert.deepEqual([preview.width, preview.height], [1, 1]);
+    assert.equal(closeCount, 1);
+    assert.deepEqual([canvas.width, canvas.height], [0, 0]);
+  } finally {
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else Reflect.deleteProperty(globalThis, "document");
+    if (originalPreviewDecoder) Object.defineProperty(globalThis, "createImageBitmap", originalPreviewDecoder);
+    else Reflect.deleteProperty(globalThis, "createImageBitmap");
+  }
 }

@@ -37,7 +37,7 @@ export function isSafeContentUrl(value: string, elementName: string, attributeNa
   return false;
 }
 
-export function sanitizeContent(content: string): string {
+export function sanitizeContent(content: string, sourceUrl?: string): string {
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") {
     return escapedPlainText(content);
   }
@@ -61,6 +61,19 @@ export function sanitizeContent(content: string): string {
       Array.from(element.attributes).forEach((attribute) => {
         const name = attribute.name.toLowerCase();
         const allowed = GLOBAL_ATTRIBUTES.has(name) || allowedAttributes.has(name);
+        if (elementName === "a" && name === "href" && sourceUrl && attribute.value.trim()) {
+          try {
+            const target = new URL(attribute.value, sourceUrl);
+            if (["http:", "https:", "mailto:", "tel:"].includes(target.protocol) && !target.username && !target.password) {
+              element.setAttribute("href", target.href);
+              return;
+            }
+          } catch {
+            // Invalid source links are removed below.
+          }
+          element.removeAttribute(attribute.name);
+          return;
+        }
         const isUrl = name === "href" || name === "src";
         if (!allowed || (isUrl && !isSafeContentUrl(attribute.value, elementName, name))) {
           element.removeAttribute(attribute.name);

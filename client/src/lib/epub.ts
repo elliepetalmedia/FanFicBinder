@@ -9,13 +9,20 @@ export { sanitizeContent } from "./content/sanitize";
 export { generateEpub, type ExportOptions } from "./exporters/epub";
 export { generateAudiobookHTML, generateReaderModeHTML } from "./exporters/readerHtml";
 export {
+  chapterUrlIdentity,
+  fetchChapterSequence,
   findFallbackContent,
   findNextChapterUrl,
   fetchViaFirstPartyProxy,
   mockFetchUrl,
   validateFetchUrl,
+  type FetchChapterSequenceCheckpoint,
+  type FetchChapterSequenceOptions,
+  type FetchChapterSequenceOutcome,
+  type ProxyContent,
   type FetchChapterResult,
 } from "./fetch/chapterFetch";
+export { ProxyFetchError, type ProxyFailureKind } from "./fetch/proxyContract";
 export {
   fetchAo3WorkManifest,
   importAo3WorkChapters,

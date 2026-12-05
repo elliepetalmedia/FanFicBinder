@@ -6,14 +6,14 @@
   "scripts": {
     "dev:client": "vite dev --port 5001",
     "dev": "NODE_ENV=development tsx server/index-dev.ts",
-    "build": "vite build && vite build --ssr src/prerender.tsx --outDir ../dist/prerender && node dist/prerender/prerender.js && esbuild server/index-prod.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/index.js",
+    "build": "vite build --configLoader runner && vite build --configLoader runner --ssr src/prerender.tsx --outDir ../dist/prerender && node dist/prerender/prerender.js && vite build --configLoader runner --config vite.server.config.ts",
     "start": "NODE_ENV=production node dist/index.js",
     "check": "tsc",
-    "test:targeted": "tsx tests/targeted.test.ts",
+    "test:targeted": "tsx tests/targeted.test.ts && node --import tsx --test tests/productionRuntime.test.ts",
     "db:push": "drizzle-kit push",
     "verify": "npm run check && npm run build && npm run test:all",
     "test:all": "npm run test:targeted && npm run test:standalone",
-    "test:standalone": "node --import tsx --test tests/coverImage.test.ts tests/coverStudio.test.ts tests/bookbinding.test.ts tests/bookbindingHandoff.test.ts tests/bookbindingAnalytics.test.ts tests/coverUpload.test.ts tests/epubArchive.test.ts tests/epubCover.test.ts tests/epubCoverForm.test.ts tests/epubExporter.test.ts tests/epubMetadataArchive.test.ts tests/epubMetadataDom.test.ts",
+    "test:standalone": "node --import tsx --test tests/coverImage.test.ts tests/coverStudio.test.ts tests/bookbinding.test.ts tests/bookbindingHandoff.test.ts tests/bookbindingAnalytics.test.ts tests/coverUpload.test.ts tests/epubArchive.test.ts tests/epubCover.test.ts tests/epubCoverForm.test.ts tests/epubExporter.test.ts tests/epubMetadataArchive.test.ts tests/epubMetadataDom.test.ts tests/binderDraft.test.ts tests/binderHome.test.ts tests/proxyAndSequence.test.ts tests/readerHtml.test.ts tests/recapShare.test.ts tests/unsavedChangesNavigation.test.ts tests/productionStatic.test.ts tests/metadataPanelAccessibility.test.tsx",
     "verify:epubcheck": "tsx tests/runEpubCheck.ts"
   },
   "notes": "removed framer motion dependency",

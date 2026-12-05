@@ -1,15 +1,16 @@
 import type { ChapterRef, SourceAdapter, WorkManifest, WorkMetadata } from "./types";
+import { normalizeLanguageTag } from "@/lib/chapter";
 
 /**
  * AO3 source adapter (public works only).
  *
  * No authentication, no cookies, no login-restricted work support. All
- * parsing is pure string processing so it runs in the browser and in Node
- * tests without a DOM.
+ * parsing follows AO3's document structure. Browser calls use DOMParser, and
+ * Node tests provide the locked jsdom implementation.
  */
 
 const AO3_HOST_SUFFIX = "archiveofourown.org";
-const WORK_ID_PATTERN = /\/works\/(\d+)/i;
+const WORK_ID_PATTERN = /^\/works\/(\d+)(?:\/chapters\/\d+)?\/?$/i;
 
 export function isAo3Host(url: string): boolean {
   try {
@@ -22,18 +23,14 @@ export function isAo3Host(url: string): boolean {
 
 /** Matches /works/{id} and chapter URLs belonging to a work. */
 export function isAo3WorkUrl(url: string): boolean {
-  if (!isAo3Host(url)) return false;
-  try {
-    const parsed = new URL(url);
-    return WORK_ID_PATTERN.test(parsed.pathname);
-  } catch {
-    return false;
-  }
+  return isAo3Host(url) && parseAo3WorkId(url) !== null;
 }
 
 export function parseAo3WorkId(url: string): string | null {
   try {
-    const match = new URL(url).pathname.match(WORK_ID_PATTERN);
+    const parsed = new URL(url);
+    if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) return null;
+    const match = parsed.pathname.match(WORK_ID_PATTERN);
     return match ? match[1] : null;
   } catch {
     return null;
@@ -51,55 +48,78 @@ export function normalizeAo3WorkUrl(url: string): string {
 
 export function normalizeAo3ChapterUrl(raw: string, workId: string): string {
   try {
-    const resolved = new URL(raw, `https://${AO3_HOST_SUFFIX}/works/${workId}`);
-    const chapterMatch = resolved.pathname.match(/\/chapters\/(\d+)/i);
-    if (chapterMatch) {
-      return `https://${AO3_HOST_SUFFIX}/works/${workId}/chapters/${chapterMatch[1]}`;
-    }
-    return resolved.toString();
+    const reference = resolveAo3ChapterReference(raw, workId);
+    if (reference) return reference.url;
+    return new URL(raw, "https://" + AO3_HOST_SUFFIX + "/works/" + workId + "/").toString();
   } catch {
     return raw;
   }
 }
 
-function stripTags(value: string): string {
-  return value
-    .replace(/<[^>]*>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .trim();
+export function parseAo3ChapterId(url: string, expectedWorkId?: string): string | null {
+  return parseAo3ChapterIdentity(url, expectedWorkId)?.chapterId ?? null;
 }
 
-function decodeEntities(value: string): string {
-  return value
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'");
+function parseDocument(html: string): Document | null {
+  if (typeof DOMParser === "undefined") return null;
+  try {
+    return new DOMParser().parseFromString(html, "text/html");
+  } catch {
+    return null;
+  }
 }
 
-/** Public metadata: work title + author. Returns null when not found. */
-export function parseAo3Metadata(html: string): { title: string; author: string } | null {
+function parseAo3Authors(byline: Element | null): string[] {
+  if (!byline) return ["Unknown Author"];
+  const authors: string[] = [];
+  const seen = new Set<string>();
+  const links = Array.from(byline.querySelectorAll("a[rel]")).filter((link) =>
+    link.getAttribute("rel")?.split(/\s+/).includes("author"),
+  );
+  const values = links.length > 0
+    ? links.map((link) => link.textContent?.trim() ?? "")
+    : [byline.textContent?.trim().replace(/^by\s+/i, "") ?? ""];
+  for (const value of values) {
+    if (!value) continue;
+    const key = value.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    authors.push(value);
+  }
+  return authors.length > 0 ? authors : ["Unknown Author"];
+}
+
+const AO3_LANGUAGE_TAGS: Record<string, string> = {
+  arabic: "ar", bengali: "bn", bulgarian: "bg", catalan: "ca", chinese: "zh", croatian: "hr",
+  czech: "cs", danish: "da", dutch: "nl", english: "en", estonian: "et", finnish: "fi",
+  french: "fr", german: "de", greek: "el", hebrew: "he", hindi: "hi", hungarian: "hu",
+  indonesian: "id", italian: "it", japanese: "ja", korean: "ko", latvian: "lv", lithuanian: "lt",
+  malay: "ms", norwegian: "no", polish: "pl", portuguese: "pt", romanian: "ro", russian: "ru",
+  serbian: "sr", slovak: "sk", slovenian: "sl", spanish: "es", swedish: "sv", thai: "th",
+  turkish: "tr", ukrainian: "uk", vietnamese: "vi",
+};
+
+function parseAo3Language(value: string | null | undefined): string | null {
+  const sourceValue = value?.trim();
+  if (!sourceValue) return null;
+  const mapped = AO3_LANGUAGE_TAGS[sourceValue.toLocaleLowerCase()] ?? sourceValue;
+  return normalizeLanguageTag(mapped) ?? null;
+}
+
+/** Public metadata: work title, ordered authors, and a recognized source language. */
+export function parseAo3Metadata(html: string): { title: string; author: string; authors: string[]; language: string | null } | null {
   if (!html || typeof html !== "string") return null;
 
-  const titleMatch =
-    html.match(/<h2[^>]*class="[^"]*\btitle\b[^"]*\bheading\b[^"]*"[^>]*>([\s\S]*?)<\/h2>/i) ||
-    html.match(/<h2[^>]*class="[^"]*\btitle\b[^"]*"[^>]*>([\s\S]*?)<\/h2>/i);
-  const bylineMatch = html.match(/<h3[^>]*class="[^"]*\bbyline\b[^"]*"[^>]*>([\s\S]*?)<\/h3>/i);
-
-  const title = titleMatch ? stripTags(titleMatch[1]) : "";
-  let author = "";
-  if (bylineMatch) {
-    const authorLink = bylineMatch[1].match(/<a[^>]*rel=["']author["'][^>]*>([\s\S]*?)<\/a>/i);
-    author = stripTags(authorLink ? authorLink[1] : bylineMatch[1]).replace(/^by\s+/i, "");
-  }
-
+  const document = parseDocument(html);
+  const title = document?.querySelector("#workskin .preface h2.title, h2.title.heading, h2.title")?.textContent?.trim() ?? "";
+  const byline = document?.querySelector("#workskin .preface h3.byline, h3.byline") ?? null;
   if (!title) return null;
-  return { title, author: author || "Unknown Author" };
+
+  const authors = parseAo3Authors(byline);
+  const sourceLanguage = document?.querySelector("dd.language");
+  const language = parseAo3Language(sourceLanguage?.getAttribute("lang")) ??
+    parseAo3Language(sourceLanguage?.textContent);
+  return { title, author: authors[0], authors, language };
 }
 
 export type Ao3AccessGate = "login-required" | "adult-consent" | "not-found" | null;
@@ -119,66 +139,80 @@ export function detectAo3AccessGate(html: string): Ao3AccessGate {
   return null;
 }
 
+function parseAo3ChapterIdentity(raw: string, expectedWorkId?: string): { workId: string; chapterId: string } | null {
+  const value = raw.trim();
+  const baseWorkId = expectedWorkId ?? "0";
+  const href = /^\d+$/.test(value)
+    ? "/works/" + baseWorkId + "/chapters/" + value
+    : value;
+  try {
+    const resolved = new URL(href, "https://" + AO3_HOST_SUFFIX + "/works/" + baseWorkId + "/");
+    const fullPath = resolved.pathname.match(/^\/works\/(\d+)\/chapters\/(\d+)\/?$/i);
+    const chapterOnlyPath = expectedWorkId
+      ? resolved.pathname.match(/^\/chapters\/(\d+)\/?$/i)
+      : null;
+    const workId = fullPath?.[1] ?? (chapterOnlyPath ? expectedWorkId : undefined);
+    const chapterId = fullPath?.[2] ?? chapterOnlyPath?.[1];
+    if (
+      !isAo3Host(resolved.href) ||
+      (resolved.protocol !== "http:" && resolved.protocol !== "https:") ||
+      resolved.username ||
+      resolved.password ||
+      !workId ||
+      !chapterId ||
+      (expectedWorkId && workId !== expectedWorkId)
+    ) {
+      return null;
+    }
+    return { workId, chapterId };
+  } catch {
+    return null;
+  }
+}
+
+function resolveAo3ChapterReference(raw: string, workId: string): { chapterId: string; url: string } | null {
+  const identity = parseAo3ChapterIdentity(raw, workId);
+  if (!identity) return null;
+  return {
+    chapterId: identity.chapterId,
+    url: "https://" + AO3_HOST_SUFFIX + "/works/" + identity.workId + "/chapters/" + identity.chapterId,
+  };
+}
+
 function extractManifestLinks(html: string, workId: string): Array<{ chapterId: string; url: string; title: string }> {
+  const document = parseDocument(html);
+  if (!document) return [];
+  const workskin = document.querySelector("#workskin");
+  if (!workskin) return [];
   const found: Array<{ chapterId: string; url: string; title: string }> = [];
   const seen = new Set<string>();
 
-  // 1. Chapter index list: <ol class="chapter index group">…<a href="…/chapters/ID">Title</a>
-  const listBlocks = html.match(/<ol[^>]*class="[^"]*\bchapter\b[^"]*\bindex\b[^"]*"[^>]*>([\s\S]*?)<\/ol>/gi) || [];
-  for (const block of listBlocks) {
-    const linkPattern = /<a[^>]*href="([^"]*\/works\/\d+\/chapters\/(\d+)[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = linkPattern.exec(block)) !== null) {
-      const chapterId = m[2];
-      if (seen.has(chapterId)) continue;
-      seen.add(chapterId);
-      found.push({
-        chapterId,
-        url: normalizeAo3ChapterUrl(decodeEntities(m[1]), workId),
-        title: stripTags(m[3]) || `Chapter ${found.length + 1}`,
-      });
+  const add = (raw: string, rawTitle: string) => {
+    const reference = resolveAo3ChapterReference(raw, workId);
+    if (!reference || seen.has(reference.chapterId)) return;
+    seen.add(reference.chapterId);
+    const title = rawTitle.trim().replace(/^\d+\.\s*/, "");
+    found.push({
+      ...reference,
+      title: title || "Chapter " + (found.length + 1),
+    });
+  };
+
+  const chapterLists = Array.from(workskin.querySelectorAll("ol.chapter.index"))
+    .filter((list) => !list.closest("#chapters, .userstuff, .summary, .notes, .comment, .comments"));
+  for (const list of chapterLists) {
+    for (const link of Array.from(list.querySelectorAll("a[href]"))) {
+      add(link.getAttribute("href") ?? "", link.textContent ?? "");
     }
   }
 
-  // 2. Chapter dropdown: <select id="selected_id">…<option value="…/chapters/ID">…</option>
-  const selectBlocks = html.match(/<select[^>]*id="selected_id"[^>]*>([\s\S]*?)<\/select>/gi) || [];
-  for (const block of selectBlocks) {
-    const optionPattern = /<option[^>]*value="([^"]+)"[^>]*>([\s\S]*?)<\/option>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = optionPattern.exec(block)) !== null) {
-      const raw = decodeEntities(m[1]);
-      const idMatch = raw.match(/\/chapters\/(\d+)/i) || raw.match(/^(\d+)$/);
-      if (!idMatch) continue;
-      const chapterId = idMatch[1];
-      if (seen.has(chapterId)) continue;
-      seen.add(chapterId);
-      const absolute = /^\d+$/.test(raw)
-        ? `https://${AO3_HOST_SUFFIX}/works/${workId}/chapters/${chapterId}`
-        : normalizeAo3ChapterUrl(raw, workId);
-      const label = stripTags(m[2]).replace(/^\d+\.\s*/, "");
-      found.push({ chapterId, url: absolute, title: label || `Chapter ${found.length + 1}` });
-    }
-  }
-
-  // 3. Generic fallback: any work-chapter link in document order (deduped).
   if (found.length === 0) {
-    const linkPattern = /<a[^>]*href="([^"]*\/works\/\d+\/chapters\/(\d+)[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = linkPattern.exec(html)) !== null) {
-      const chapterId = m[2];
-      if (seen.has(chapterId)) continue;
-      const label = stripTags(m[3]);
-      // Skip nav chrome ("Next Chapter", "Entire Work", "Full-page index").
-      if (/^(next|previous|entire work|full-page index|chapter index)\b/i.test(label)) continue;
-      seen.add(chapterId);
-      found.push({
-        chapterId,
-        url: normalizeAo3ChapterUrl(decodeEntities(m[1]), workId),
-        title: label || `Chapter ${found.length + 1}`,
-      });
+    const select = Array.from(workskin.querySelectorAll("select#selected_id"))
+      .find((candidate) => !candidate.closest("#chapters, .userstuff, .summary, .notes, .comment, .comments"));
+    for (const option of Array.from(select?.querySelectorAll("option[value]") ?? [])) {
+      add(option.getAttribute("value") ?? "", option.textContent ?? "");
     }
   }
-
   return found;
 }
 
@@ -188,7 +222,7 @@ function extractManifestLinks(html: string, workId: string): Array<{ chapterId: 
  */
 export function parseAo3Manifest(html: string, workUrl: string): WorkManifest | null {
   const workId = parseAo3WorkId(workUrl);
-  if (!workId || !html) return null;
+  if (!workId || !isAo3Host(workUrl) || !html) return null;
 
   const links = extractManifestLinks(html, workId);
   if (links.length === 0) return null;
@@ -198,6 +232,8 @@ export function parseAo3Manifest(html: string, workUrl: string): WorkManifest | 
   const metadata: WorkMetadata = {
     title: meta?.title || `AO3 Work ${workId}`,
     author: meta?.author || "Unknown Author",
+    ...(meta ? { authors: meta.authors } : {}),
+    ...(meta?.language ? { language: meta.language } : {}),
     workId,
     sourceUrl: canonical,
   };
@@ -212,19 +248,57 @@ export function parseAo3Manifest(html: string, workUrl: string): WorkManifest | 
   return { metadata, chapters };
 }
 
-/** Extract the first userstuff chapter body from an AO3 chapter page. */
-export function parseAo3Chapter(html: string): { title: string; content: string } | null {
-  if (!html || typeof html !== "string") return null;
+export interface Ao3ChapterSection {
+  chapterId: string | null;
+  title: string;
+  content: string;
+}
 
-  const titleMatch =
-    html.match(/<div[^>]*class="[^"]*\bchapter\b[^"]*\bpreface\b[^"]*"[^>]*>[\s\S]*?<h3[^>]*class="[^"]*\btitle\b[^"]*"[^>]*>([\s\S]*?)<\/h3>/i) ||
-    html.match(/<h3[^>]*class="[^"]*\btitle\b[^"]*"[^>]*>([\s\S]*?)<\/h3>/i);
+function isExcludedChapterBody(element: Element, chapter: Element): boolean {
+  for (let parent = element.parentElement; parent && parent !== chapter; parent = parent.parentElement) {
+    if (["preface", "notes", "summary", "comment", "comments"].some((name) => parent.classList.contains(name))) return true;
+  }
+  return false;
+}
 
-  const bodyMatch = html.match(/<div[^>]*class="[^"]*\buserstuff\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
-  if (!bodyMatch) return null;
+export function extractAo3ChapterSections(html: string, expectedWorkId?: string): Ao3ChapterSection[] {
+  if (!html || typeof html !== "string") return [];
+  const document = parseDocument(html);
+  if (!document) return [];
+  const container = document.querySelector("#chapters");
+  if (!container) return [];
+  const chapters = Array.from(container.querySelectorAll(".chapter[id^='chapter-']"));
+  const sections: Ao3ChapterSection[] = [];
+  for (const chapter of chapters) {
+    const titleElement = chapter.querySelector(".preface .title, .chapter.preface .title");
+    const titleLink = titleElement?.querySelector("a[href]");
+    let chapterId: string | null = null;
+    if (titleLink) {
+      const identity = parseAo3ChapterIdentity(titleLink.getAttribute("href") ?? "", expectedWorkId);
+      if (!identity) continue;
+      chapterId = identity.chapterId;
+    }
+    const body = Array.from(chapter.querySelectorAll(".userstuff"))
+      .find((candidate) => !isExcludedChapterBody(candidate, chapter));
+    if (!body) continue;
+    sections.push({
+      chapterId,
+      title: titleElement?.textContent?.trim() || "Unknown Chapter",
+      content: body.innerHTML.trim(),
+    });
+  }
 
-  const title = titleMatch ? stripTags(titleMatch[1]) : "Unknown Chapter";
-  return { title: title || "Unknown Chapter", content: bodyMatch[1].trim() };
+  if (sections.length > 0) return sections;
+  if (chapters.length > 0) return [];
+  const body = Array.from(container.querySelectorAll(".userstuff"))
+    .find((candidate) => !candidate.closest(".preface, .notes, .summary, .comment, .comments"));
+  if (!body) return [];
+  const title = container.querySelector(".chapter.preface .title, .preface .title")?.textContent?.trim() || "Unknown Chapter";
+  return [{ chapterId: null, title, content: body.innerHTML.trim() }];
+}
+
+export function parseAo3Chapter(html: string, expectedWorkId?: string): Ao3ChapterSection | null {
+  return extractAo3ChapterSections(html, expectedWorkId)[0] ?? null;
 }
 
 /**
@@ -232,27 +306,14 @@ export function parseAo3Chapter(html: string): { title: string; content: string 
  * bodies (e.g. ?view_full_work=true within size limits), split them in
  * document order. Returns null when fewer than 2 bodies are present.
  */
-export function splitAo3FullWorkChapters(html: string): string[] | null {
-  if (!html) return null;
-  const bodies: string[] = [];
-  const pattern = /<div[^>]*class="[^"]*\buserstuff\b[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = pattern.exec(html)) !== null) {
-    const body = m[1].trim();
-    if (body) bodies.push(body);
-  }
+export function splitAo3FullWorkChapters(html: string, expectedWorkId?: string): string[] | null {
+  const bodies = extractAo3ChapterSections(html, expectedWorkId).map((section) => section.content).filter(Boolean);
   return bodies.length >= 2 ? bodies : null;
 }
 
 /** Titles for full-work bodies, in document order. */
-export function parseAo3FullWorkChapterTitles(html: string): string[] {
-  const titles: string[] = [];
-  const prefacePattern = /<div[^>]*class="[^"]*\bchapter\b[^"]*"[^>]*id="chapter-\d+"[^>]*>[\s\S]*?<h3[^>]*class="[^"]*\btitle\b[^"]*"[^>]*>([\s\S]*?)<\/h3>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = prefacePattern.exec(html)) !== null) {
-    titles.push(stripTags(m[1]) || `Chapter ${titles.length + 1}`);
-  }
-  return titles;
+export function parseAo3FullWorkChapterTitles(html: string, expectedWorkId?: string): string[] {
+  return extractAo3ChapterSections(html, expectedWorkId).map((section) => section.title);
 }
 
 export const ao3Adapter: SourceAdapter = {

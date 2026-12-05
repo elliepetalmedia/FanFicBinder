@@ -1,25 +1,48 @@
 import saveAs from "file-saver";
-import { escapeXml, type BookMetadata, type Chapter } from "@/lib/chapter";
+import { bookLanguage, escapeXml, normalizeLanguageTag, type BookMetadata, type Chapter } from "@/lib/chapter";
 import { sanitizeContent } from "@/lib/content/sanitize";
 
-export async function generateReaderModeHTML(chapters: Chapter[], metadata: BookMetadata) {
-  try {
-    const combinedContent = chapters
-      .map(
-        (chapter) => `
+function sanitizeReaderContent(content: string, sourceUrl?: string): string {
+  const sanitized = sanitizeContent(content, sourceUrl);
+  if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") return sanitized;
+
+  const document = new DOMParser().parseFromString(`<body>${sanitized}</body>`, "text/html");
+  document.body.querySelectorAll("img").forEach((image) => {
+    if (!/^data:image\/(?:png|gif|jpe?g|webp);base64,/i.test(image.getAttribute("src") ?? "")) {
+      image.removeAttribute("src");
+    }
+    image.removeAttribute("srcset");
+  });
+  const serializer = new XMLSerializer();
+  return Array.from(document.body.childNodes).map((node) => serializer.serializeToString(node)).join("");
+}
+
+export function createReaderModeHTML(chapters: Chapter[], metadata: BookMetadata): string {
+  const authors = metadata.authors?.length ? metadata.authors : [metadata.author];
+  const byline = authors.map(escapeXml).join(", ");
+  const primaryLanguage = bookLanguage(chapters, metadata.language);
+  const combinedContent = chapters
+    .map(
+      (chapter) => {
+        const chapterLanguage = normalizeLanguageTag(chapter.language);
+        const languageAttribute = chapterLanguage ? ` lang="${escapeXml(chapterLanguage)}"` : "";
+        return `
       <article class="chapter" aria-label="${escapeXml(chapter.title)}">
         <h2>${escapeXml(chapter.title)}</h2>
-        ${sanitizeContent(chapter.content)}
+        <div${languageAttribute}>${sanitizeReaderContent(chapter.content, chapter.sourceUrl)}</div>
       </article>
-    `,
+    `;
+      },
       )
       .join("\n<hr/>\n");
 
-    const html = `<!DOCTYPE html>
-<html lang="en">
+  return `<!DOCTYPE html>
+<html lang="${escapeXml(primaryLanguage)}">
 <head>
   <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="author" content="${byline}">
   <title>${escapeXml(metadata.title)} - Reader Mode</title>
   <style>
     body {
@@ -64,13 +87,17 @@ export async function generateReaderModeHTML(chapters: Chapter[], metadata: Book
 
   <main id="content">
       <h1>${escapeXml(metadata.title)}</h1>
-      <p style="text-align: center; color: #666; margin-bottom: 40px;">by ${escapeXml(metadata.author)}</p>
+      <p style="text-align: center; color: #666; margin-bottom: 40px;">by ${byline}</p>
 
       ${combinedContent}
   </main>
 </body>
 </html>`;
+}
 
+export async function generateReaderModeHTML(chapters: Chapter[], metadata: BookMetadata) {
+  try {
+    const html = createReaderModeHTML(chapters, metadata);
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
     saveAs(blob, `${metadata.title.replace(/[^a-z0-9]/gi, "_")}_reader.html`);
     return true;

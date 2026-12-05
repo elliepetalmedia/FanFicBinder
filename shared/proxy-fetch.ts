@@ -3,12 +3,15 @@ import dns from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import type { AxiosRequestConfig, AxiosResponse } from "axios";
+import { getAutomatedFetchRestriction } from "./automated-source-policy";
 
 export const MAX_REDIRECTS = 5;
 export const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 10_000;
 export const TOTAL_FETCH_TIMEOUT_MS = 20_000;
 const DNS_TIMEOUT_MS = 2_000;
+const MAX_RETRY_AFTER_LENGTH = 128;
 
 const USER_AGENTS = [
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -37,9 +40,38 @@ for (const [network, prefix] of [
 }
 
 export class ProxyRequestError extends Error {
-  constructor(public statusCode: number, message: string) {
+  constructor(
+    public statusCode: number,
+    message: string,
+    public kind: ProxyFailureKind = statusCode === 429 ? "upstream_rate_limit" : statusCode >= 500 ? "transient" : "permanent",
+    public retryAfter?: string,
+  ) {
     super(message);
   }
+}
+
+export type ProxyFailureKind = "local_rate_limit" | "upstream_rate_limit" | "transient" | "permanent";
+
+export interface ProxyFetchResult {
+  content: string;
+  effectiveUrl: string;
+}
+
+export interface ProxyErrorResponse {
+  status: number;
+  message: string;
+  kind: ProxyFailureKind;
+  retryAfter?: string;
+}
+
+export function sanitizeRetryAfter(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > MAX_RETRY_AFTER_LENGTH) return undefined;
+  const candidate = value.trim();
+  if (/^\d{1,128}$/.test(candidate)) return candidate;
+  if (!/^[A-Za-z0-9 ,:-]+$/.test(candidate)) return undefined;
+  const timestamp = Date.parse(candidate);
+  if (!Number.isFinite(timestamp)) return undefined;
+  return new Date(timestamp).toUTCString();
 }
 
 export interface ResolvedTarget {
@@ -49,8 +81,15 @@ export interface ResolvedTarget {
   family: 4 | 6;
 }
 
-type LookupResult = { address: string; family: number };
-type LookupAll = (hostname: string, options: { all: true }) => Promise<LookupResult[]>;
+export type LookupResult = { address: string; family: number };
+export type LookupAll = (hostname: string, options: { all: true }) => Promise<LookupResult[]>;
+export type ProxyUpstreamRequest = (url: string, config: AxiosRequestConfig) => Promise<AxiosResponse<string>>;
+
+export interface ProxyFetchDependencies {
+  lookup?: LookupAll;
+  request?: ProxyUpstreamRequest;
+  now?: () => number;
+}
 
 function normalizeHostname(hostname: string): string {
   return hostname.replace(/^\[|\]$/g, "").toLowerCase();
@@ -97,6 +136,9 @@ export async function resolveAllowedTarget(
   if (parsed.username || parsed.password) {
     throw new ProxyRequestError(400, "URLs containing credentials cannot be fetched.");
   }
+  const restriction = getAutomatedFetchRestriction(parsed);
+  if (restriction) throw new ProxyRequestError(403, restriction, "permanent");
+  parsed.hash = "";
   if ((parsed.protocol === "http:" && parsed.port && parsed.port !== "80") ||
       (parsed.protocol === "https:" && parsed.port && parsed.port !== "443")) {
     throw new ProxyRequestError(400, "Only standard HTTP and HTTPS ports can be fetched.");
@@ -153,16 +195,22 @@ export function isReadableContentType(contentType: string): boolean {
   return mimeType === "text/html" || mimeType === "application/xhtml+xml" || mimeType === "text/plain";
 }
 
-export async function fetchReadableContent(initialUrl: string): Promise<string> {
-  const deadline = Date.now() + TOTAL_FETCH_TIMEOUT_MS;
-  let target = await resolveAllowedTarget(initialUrl, dns.lookup, deadline);
+export async function fetchReadableContent(
+  initialUrl: string,
+  dependencies: ProxyFetchDependencies = {},
+): Promise<ProxyFetchResult> {
+  const now = dependencies.now ?? Date.now;
+  const lookup = dependencies.lookup ?? dns.lookup;
+  const request: ProxyUpstreamRequest = dependencies.request ?? ((url, config) => axios.get<string>(url, config));
+  const deadline = now() + TOTAL_FETCH_TIMEOUT_MS;
+  let target = await resolveAllowedTarget(initialUrl, lookup, deadline);
   const userAgent = USER_AGENTS[Math.floor(Math.random() * USER_AGENTS.length)];
 
   for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount++) {
-    const remainingMs = deadline - Date.now();
+    const remainingMs = deadline - now();
     if (remainingMs <= 0) throw new ProxyRequestError(504, "The source site took too long to respond.");
     const requestTimeoutMs = Math.min(FETCH_TIMEOUT_MS, remainingMs);
-    const response = await axios.get<string>(target.url.toString(), {
+    const response = await request(target.url.toString(), {
       headers: {
         "User-Agent": userAgent,
         Accept: "text/html,application/xhtml+xml,text/plain;q=0.9",
@@ -183,14 +231,58 @@ export async function fetchReadableContent(initialUrl: string): Promise<string> 
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.location;
-      if (!location) throw new ProxyRequestError(502, "The source site returned a redirect without a destination.");
-      if (redirectCount === MAX_REDIRECTS) throw new ProxyRequestError(502, "The source site redirected too many times.");
-      target = await resolveAllowedTarget(new URL(location, target.url).toString(), dns.lookup, deadline);
+      if (!location) {
+        throw new ProxyRequestError(502, "The source site returned a redirect without a destination.", "permanent");
+      }
+      if (redirectCount === MAX_REDIRECTS) {
+        throw new ProxyRequestError(502, "The source site redirected too many times.", "permanent");
+      }
+      let redirectUrl: string;
+      try {
+        redirectUrl = new URL(location, target.url).toString();
+      } catch {
+        throw new ProxyRequestError(502, "The source site returned an invalid redirect destination.", "permanent");
+      }
+      target = await resolveAllowedTarget(redirectUrl, lookup, deadline);
       continue;
     }
-    if (response.status === 429) throw new ProxyRequestError(429, "The source site is rate limiting requests. Wait a bit, then try again.");
-    if (response.status === 404) throw new ProxyRequestError(404, "The source URL was not found.");
-    if (response.status >= 400) throw new ProxyRequestError(502, `The source site returned HTTP ${response.status}.`);
+    if (response.status === 429) {
+      const sourceRetryAfter = response.headers["retry-after"];
+      const retryAfterValue = typeof sourceRetryAfter === "string" ? sourceRetryAfter.trim() : "";
+      if (/^\d+$/.test(retryAfterValue) && retryAfterValue.length > MAX_RETRY_AFTER_LENGTH) {
+        throw new ProxyRequestError(
+          429,
+          "The source requested a wait that exceeds the supported automatic retry range.",
+          "permanent",
+        );
+      }
+      throw new ProxyRequestError(
+        429,
+        "The source site is rate limiting requests. Wait a bit, then try again.",
+        "upstream_rate_limit",
+        sanitizeRetryAfter(sourceRetryAfter),
+      );
+    }
+    if (response.status >= 500) {
+      throw new ProxyRequestError(
+        response.status === 503 ? 503 : 502,
+        response.status === 503 ? "The source site is temporarily unavailable." : "The source site could not complete the request.",
+        "transient",
+        sanitizeRetryAfter(response.headers["retry-after"]),
+      );
+    }
+    if (response.status === 404) throw new ProxyRequestError(404, "The source URL was not found.", "permanent");
+    if (response.status === 408 || response.status === 425) {
+      throw new ProxyRequestError(
+        502,
+        "The source site could not complete the request yet.",
+        "transient",
+        sanitizeRetryAfter(response.headers["retry-after"]),
+      );
+    }
+    if (response.status >= 400) {
+      throw new ProxyRequestError(502, `The source site returned HTTP ${response.status}.`, "permanent");
+    }
 
     const contentType = String(response.headers["content-type"] || "");
     if (!isReadableContentType(contentType)) {
@@ -199,7 +291,7 @@ export async function fetchReadableContent(initialUrl: string): Promise<string> 
     if (Buffer.byteLength(response.data, "utf8") > MAX_RESPONSE_BYTES) {
       throw new ProxyRequestError(413, "The source page is too large to import.");
     }
-    return response.data;
+    return { content: response.data, effectiveUrl: target.url.toString() };
   }
   throw new ProxyRequestError(502, "The source site redirected too many times.");
 }
@@ -215,13 +307,20 @@ export function isCrossSiteRequest(headers: Record<string, string | undefined>, 
   }
 }
 
-export function proxyErrorResponse(error: unknown): { status: number; message: string } {
-  if (error instanceof ProxyRequestError) return { status: error.statusCode, message: error.message };
+export function proxyErrorResponse(error: unknown): ProxyErrorResponse {
+  if (error instanceof ProxyRequestError) {
+    return {
+      status: error.statusCode,
+      message: error.message,
+      kind: error.kind,
+      retryAfter: error.retryAfter,
+    };
+  }
   if (axios.isAxiosError(error) && (error.code === "ECONNABORTED" || error.code === "ERR_CANCELED")) {
-    return { status: 504, message: "The source site took too long to respond." };
+    return { status: 504, message: "The source site took too long to respond.", kind: "transient" };
   }
-  if (axios.isAxiosError(error) && error.message.includes("maxContentLength")) {
-    return { status: 413, message: "The source page is too large to import." };
+  if (axios.isAxiosError(error) && error.code === "ERR_BAD_RESPONSE") {
+    return { status: 413, message: "The source page is too large to import.", kind: "permanent" };
   }
-  return { status: 502, message: "The source page could not be fetched." };
+  return { status: 502, message: "The source page could not be fetched.", kind: "transient" };
 }

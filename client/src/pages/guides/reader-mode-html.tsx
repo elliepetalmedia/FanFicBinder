@@ -48,6 +48,9 @@ export default function ReaderModeHtmlGuide() {
         <p>
           FanFicBinder creates the Reader Mode file in your browser. URL fetching only retrieves pages you request, and manual content stays in your local binder. Read the <Link href="/privacy/" className="text-primary hover:text-primary/80">Privacy Policy</Link> for more detail.
         </p>
+        <p>
+          Reader Mode HTML does not automatically load images from websites. Image descriptions remain in the text, and embedded images can stay in the file.
+        </p>
       </PublicSection>
 
       <GuideLinks currentPath="/guides/reader-mode-html" />

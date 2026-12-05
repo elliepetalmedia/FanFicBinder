@@ -3,6 +3,9 @@ import { useToast } from "@/hooks/use-toast";
 import { useCoverImage } from "@/hooks/useCoverImage";
 import {
   countWords,
+  countChapterWords,
+  bookLanguage,
+  normalizeLanguageTag,
   plainTextToChapterContent,
   type Chapter,
 } from "@/lib/chapter";
@@ -14,6 +17,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -33,21 +37,29 @@ import { SeoArticle } from "@/components/home/SeoArticle";
 import { SiteFooter } from "@/components/home/SiteFooter";
 import { SiteHeader } from "@/components/home/SiteHeader";
 import { ToolkitSection } from "@/components/home/ToolkitSection";
-import type { WorkImportProgress } from "@/lib/importer/workImporter";
 import { consumeConverterHandoff } from "@/lib/converterHandoff";
 import {
-  appendUniqueChapter,
   BINDER_DEFAULTS,
-  clearBinderSnapshot,
-  collectSourceUrls,
-  getRemainingChapters,
-  loadBinderSnapshot,
-  saveBinderSnapshot,
-  serializeBinder,
+  type PersistedSequence,
   type PersistedWorkImport,
 } from "@/lib/persistence/binderStore";
+import { useBinderAutosave } from "@/hooks/useBinderAutosave";
+import { trackBinderAction } from "@/lib/binderAnalytics";
+import { getAo3ChapterId, insertAo3Chapter, skippedAo3Chapters } from "@/lib/importer/ao3Queue";
 import { isAo3WorkUrl } from "@/lib/sources/ao3";
+import { getAutomatedFetchRestriction } from "@shared/automated-source-policy";
 import type { ChapterRef, WorkManifest } from "@/lib/sources/types";
+
+interface ImportOperation {
+  kind: "chapter" | "sequence" | "detection" | "work";
+  url: string;
+  controller: AbortController;
+}
+
+function countMissingChapters(run: PersistedWorkImport, chapters: Chapter[]) {
+  const skipped = skippedAo3Chapters(chapters, run.manifest, run.removedChapterIds);
+  return run.manifest.chapters.filter(({ id }) => !skipped.has(id)).length;
+}
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Something went wrong. Try manual entry.";
@@ -56,7 +68,7 @@ function getErrorMessage(error: unknown): string {
 function isLikelyValidUrl(value: string): boolean {
   try {
     const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:";
+    return (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password;
   } catch {
     return false;
   }
@@ -84,7 +96,6 @@ export default function Home() {
   });
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [urlInput, setUrlInput] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [toolStatus, setToolStatus] = useState<string | null>(null);
 
@@ -104,476 +115,337 @@ export default function Home() {
   const [outputFormat, setOutputFormat] = useState<"epub" | "reader">(BINDER_DEFAULTS.outputFormat);
 
   const [isMultiChapter, setIsMultiChapter] = useState(false);
-  const [fetchProgress, setFetchProgress] = useState<{ current: number; total: string }>({ current: 0, total: "?" });
-  const [isFetchingSequence, setIsFetchingSequence] = useState(false);
-  const [abortController, setAbortController] = useState<AbortController | null>(null);
+  const [operation, setOperation] = useState<ImportOperation | null>(null);
+  const activeOperation = useRef<ImportOperation | null>(null);
+  const [importStatus, setImportStatus] = useState("");
+  const [ao3Manifest, setAo3Manifest] = useState<WorkManifest | null>(null);
+  const [resumableImport, setResumableImport] = useState<PersistedWorkImport | null>(null);
+  const pendingWork = useRef<PersistedWorkImport | null>(null);
+  const [sequence, setSequence] = useState<PersistedSequence | null>(null);
+  const [authors, setAuthors] = useState<string[] | undefined>();
+  const [language, setLanguage] = useState("");
+  const queue = useRef<Chapter[]>([]);
+  const exportActive = useRef(false);
   const trimmedUrlInput = urlInput.trim();
   const isAo3Url = isAo3WorkUrl(trimmedUrlInput);
 
-  // AO3 whole-work import state
-  const [ao3Manifest, setAo3Manifest] = useState<WorkManifest | null>(null);
-  const [isAo3PreviewLoading, setIsAo3PreviewLoading] = useState(false);
-  const [isImportingWork, setIsImportingWork] = useState(false);
-  const [workProgress, setWorkProgress] = useState<WorkImportProgress | null>(null);
-  const [workController, setWorkController] = useState<AbortController | null>(null);
-  const canFetchUrl = isLikelyValidUrl(trimmedUrlInput) && !isLoading && !isFetchingSequence && !isImportingWork;
+  function replaceChapters(next: Chapter[]) {
+    queue.current = next;
+    setChapters(next);
+  }
 
-  // Consume a short-lived, same-tab guide handoff once. Legacy query handoffs
-  // are captured and removed before analytics initializes in index.html.
-  useEffect(() => {
-    const handoffState = window as Window & { __fanficBinderHandoffUnavailable?: boolean };
-    if (handoffState.__fanficBinderHandoffUnavailable) {
-      toast({
-        title: "Paste the URL into the converter",
-        description: "The story URL could not be carried over. Paste it into the converter manually.",
-      });
-      delete handoffState.__fanficBinderHandoffUnavailable;
-      return;
-    }
+  function rememberWork(run: PersistedWorkImport | null) {
+    pendingWork.current = run;
+    setResumableImport(run);
+  }
 
-    const handed = consumeConverterHandoff();
-    if (handed) setUrlInput(handed);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  function addChapter(chapter: Chapter, manifest?: WorkManifest) {
+    const previous = queue.current;
+    const next = manifest ? insertAo3Chapter(previous, chapter, manifest) : [...previous, chapter];
+    if (next === previous) return;
+    replaceChapters(next);
+    trackBinderAction("binder_chapter_added");
+  }
 
-  // Local persistence (IndexedDB, this device only).
-  const [isBinderReady, setIsBinderReady] = useState(false);
-  const [persistenceBlocked, setPersistenceBlocked] = useState(false);
-  const [resumableImport, setResumableImport] = useState<PersistedWorkImport | null>(null);
-  const persistenceNoticeShown = useRef(false);
-
-  const notifyPersistenceUnavailable = (reason: string) => {
-    if (persistenceNoticeShown.current) return;
-    persistenceNoticeShown.current = true;
-    toast({
-      title: "Local Autosave Unavailable",
-      description: `${reason} The binder still works, but it will not be restored after reload.`,
-      variant: "default",
-    });
-  };
-
-  // Restore a previously autosaved binder exactly once per load.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const loaded = await loadBinderSnapshot();
-      if (cancelled) return;
-      if (!loaded.ok) {
-        notifyPersistenceUnavailable(loaded.reason);
-        setIsBinderReady(true);
-        return;
-      }
-      const snapshot = loaded.snapshot;
-      if (loaded.newerVersion) {
-        // A newer app version wrote this data; don't overwrite it.
-        setPersistenceBlocked(true);
-        toast({
-          title: "Binder Left Untouched",
-          description: "This device holds binder data from a newer app version. Autosave is paused to protect it.",
-          variant: "default",
-        });
-        setIsBinderReady(true);
-        return;
-      }
-      if (snapshot && (snapshot.chapters.length > 0 || snapshot.ao3Import || snapshot.cover)) {
-        setChapters(snapshot.chapters);
-        setBookTitle(snapshot.bookTitle);
-        setAuthorName(snapshot.authorName);
-        setFont(snapshot.font);
-        setSpacing(snapshot.spacing);
-        setDropCaps(snapshot.dropCaps);
-        setOutputFormat(snapshot.outputFormat);
-
-        const pendingImport = snapshot.ao3Import;
-        const remaining = pendingImport
-          ? getRemainingChapters(pendingImport.manifest, collectSourceUrls(snapshot.chapters)).length
-          : 0;
-        if (pendingImport && remaining > 0) setResumableImport(pendingImport);
-
-        const coverRestoreResult = snapshot.cover
-          ? await restoreCoverImage(snapshot.cover.data, snapshot.cover.metadataStripped === true)
-          : undefined;
-        if (cancelled) return;
-        const chapterCount = snapshot.chapters.length;
-        const chapterSummary = `${chapterCount} chapter${chapterCount === 1 ? "" : "s"} restored from this device.`;
-        const importNote = remaining > 0 ? ` An interrupted AO3 import (${remaining} remaining) can be resumed below.` : "";
-        const coverNote = coverRestoreResult === "invalid" ? " The saved cover was skipped because it is invalid or unsupported." : "";
-        toast({ title: "Binder Restored", description: chapterSummary + importNote + coverNote });
-      }
-      setIsBinderReady(true);
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Debounced autosave of binder state, cover, formatting, and work-import progress.
-  useEffect(() => {
-    if (!isBinderReady || persistenceBlocked) return;
-    const timer = setTimeout(() => {
-      const snapshot = serializeBinder({
-        bookTitle,
-        authorName,
-        font,
-        spacing,
-        dropCaps,
-        outputFormat,
-        coverImage,
-        coverMimeType,
-        coverMetadataStripped,
-        chapters,
-        ao3Import: resumableImport ?? (ao3Manifest
-          ? {
-            workUrl: ao3Manifest.metadata.sourceUrl || trimmedUrlInput,
-            manifest: ao3Manifest,
-            status: "in-progress" as const,
-          }
-          : null),
-      });
-      void saveBinderSnapshot(snapshot).then((result) => {
-        if (!result.ok) notifyPersistenceUnavailable(result.reason);
-      });
-    }, 800);
-    return () => clearTimeout(timer);
-  }, [
-    isBinderReady,
-    persistenceBlocked,
-    chapters,
-    bookTitle,
-    authorName,
-    font,
-    spacing,
-    dropCaps,
-    outputFormat,
-    coverImage,
-    coverMimeType,
-    coverMetadataStripped,
-    ao3Manifest,
-    resumableImport,
-    trimmedUrlInput,
-  ]);
+  const draft = useMemo(() => ({
+    bookTitle, authorName, authors, language, font, spacing, dropCaps, outputFormat,
+    coverImage, coverMimeType, coverMetadataStripped, chapters, ao3Import: resumableImport, sequence,
+  }), [bookTitle, authorName, authors, language, font, spacing, dropCaps, outputFormat,
+    coverImage, coverMimeType, coverMetadataStripped, chapters, resumableImport, sequence]);
+  const autosave = useBinderAutosave(draft, async (snapshot) => {
+    const restoredChapters = snapshot.chapters.map((chapter) => ({ ...chapter, wordCount: countChapterWords(chapter.content) }));
+    replaceChapters(restoredChapters);
+    setBookTitle(snapshot.bookTitle);
+    setAuthorName(snapshot.authorName);
+    setAuthors(snapshot.authors);
+    setLanguage(snapshot.language ?? "");
+    setFont(snapshot.font);
+    setSpacing(snapshot.spacing);
+    setDropCaps(snapshot.dropCaps);
+    setOutputFormat(snapshot.outputFormat);
+    const pending = snapshot.ao3Import;
+    rememberWork(pending && countMissingChapters(pending, restoredChapters) > 0 ? pending : null);
+    setSequence(snapshot.sequence ?? null);
+    if (snapshot.cover) await restoreCoverImage(snapshot.cover.data, snapshot.cover.metadataStripped === true);
+  });
+  const controlsLocked = autosave.state.kind === "loading" || autosave.state.kind === "clearing";
+  const fetchRestriction = getAutomatedFetchRestriction(trimmedUrlInput);
+  const canFetchUrl = isLikelyValidUrl(trimmedUrlInput) && !fetchRestriction && !operation && !controlsLocked;
   const canSaveManualChapter = manualTitle.trim().length > 0 && manualContent.trim().length > 0;
-  const totalWords = useMemo(
-    () => chapters.reduce((acc, chapter) => acc + chapter.wordCount, 0),
-    [chapters],
-  );
+  const totalWords = useMemo(() => chapters.reduce((total, chapter) => total + chapter.wordCount, 0), [chapters]);
 
-  const handleFetchUrl = async () => {
+  useEffect(() => {
+    const state = window as Window & { __fanficBinderHandoffUnavailable?: boolean };
+    if (state.__fanficBinderHandoffUnavailable) {
+      toast({ title: "Paste the URL into the converter", description: "The story URL could not be carried over." });
+      delete state.__fanficBinderHandoffUnavailable;
+    } else {
+      const handed = consumeConverterHandoff();
+      if (handed) setUrlInput(handed);
+    }
+    return () => {
+      const pending = activeOperation.current;
+      activeOperation.current = null;
+      pending?.controller.abort();
+    };
+  }, []);
+
+  function startOperation(kind: ImportOperation["kind"], url: string, message: string) {
+    if (activeOperation.current || controlsLocked) return;
+    const run = { kind, url, controller: new AbortController() };
+    activeOperation.current = run;
+    setOperation(run);
+    setImportStatus(message);
+    return run;
+  }
+
+  function isActive(run: ImportOperation) {
+    return activeOperation.current === run && !run.controller.signal.aborted;
+  }
+
+  function finishOperation(run: ImportOperation) {
+    if (activeOperation.current !== run) return;
+    activeOperation.current = null;
+    setOperation(null);
+    setImportStatus("");
+  }
+
+  function stopOperation(announce = true) {
+    const run = activeOperation.current;
+    if (!run) return;
+    finishOperation(run);
+    run.controller.abort();
+    if (announce) toast({
+      title: "Import Stopped",
+      description: run.kind === "sequence" || run.kind === "work"
+        ? "Chapters already added were kept. You can resume the import."
+        : "The request was cancelled.",
+    });
+  }
+
+  function changeUrl(value: string) {
+    if (activeOperation.current?.kind === "detection") stopOperation(false);
+    setAo3Manifest(null);
+    setUrlInput(value);
+  }
+
+  async function handleFetchUrl() {
     if (!canFetchUrl) return;
-
     if (isMultiChapter) {
       await handleFetchSequence();
       return;
     }
-
-    setIsLoading(true);
-    setToolStatus("Loading fetch tools...");
+    const run = startOperation("chapter", trimmedUrlInput, "Fetching chapter…");
+    if (!run) return;
     try {
       const { mockFetchUrl } = await import("@/lib/epub");
-      setToolStatus("Fetching chapter...");
-      const result = await mockFetchUrl(trimmedUrlInput);
-      const newChapter: Chapter = {
-        id: Date.now().toString(),
+      if (!isActive(run)) return;
+      const result = await mockFetchUrl(run.url, { signal: run.controller.signal });
+      if (!isActive(run)) return;
+      addChapter({
+        id: crypto.randomUUID(),
         title: result.title,
         content: result.content,
-        wordCount: countWords(result.content),
-        sourceUrl: trimmedUrlInput,
-      };
-
-      setChapters(prev => [...prev, newChapter]);
-      setUrlInput("");
-      toast({
-        title: "Chapter Added",
-        description: `Successfully fetched "${result.title}"`,
+        wordCount: countChapterWords(result.content),
+        sourceUrl: result.effectiveUrl ?? run.url,
+        language: result.language,
       });
+      setUrlInput((input) => input.trim() === run.url ? "" : input);
+      toast({ title: "Chapter Added" });
     } catch (error) {
-      toast({
-        title: "Fetch Failed",
-        description: getErrorMessage(error),
-        variant: "destructive",
-      });
+      if (isActive(run)) toast({ title: "Fetch Failed", description: getErrorMessage(error), variant: "destructive" });
     } finally {
-      setToolStatus(null);
-      setIsLoading(false);
+      finishOperation(run);
     }
-  };
+  }
 
-  const handleFetchSequence = async () => {
-    if (!canFetchUrl) return;
-
-    setIsFetchingSequence(true);
-    setToolStatus("Loading fetch tools...");
-    setFetchProgress({ current: 0, total: "?" });
-    const controller = new AbortController();
-    setAbortController(controller);
-
-    let currentUrl = trimmedUrlInput;
-    let chapterCount = 0;
-
+  async function handleFetchSequence(checkpoint?: PersistedSequence) {
+    const initial = checkpoint ?? { pendingUrl: trimmedUrlInput, visitedUrls: [], chaptersFetched: 0 };
+    const run = startOperation("sequence", initial.pendingUrl, "Fetching chapter sequence…");
+    if (!run) return;
+    const runId = checkpoint?.runId ?? crypto.randomUUID();
+    setSequence({ ...initial, runId });
     try {
-      const { mockFetchUrl } = await import("@/lib/epub");
-      setToolStatus("Fetching chapter sequence...");
-      while (currentUrl && !controller.signal.aborted) {
-        chapterCount++;
-        setFetchProgress(prev => ({ ...prev, current: chapterCount }));
-
-        // 1. Fetch with Retry Logic
-        let result;
-        let retryCount = 0;
-        const maxRetries = 3;
-
-        while (retryCount < maxRetries && !controller.signal.aborted) {
-          try {
-            result = await mockFetchUrl(currentUrl);
-            break; // Success
-          } catch (err: unknown) {
-            const errorMsg = getErrorMessage(err);
-            if (errorMsg.includes("429") || errorMsg.includes("503") || errorMsg.includes("Too Many Requests")) {
-              // Rate limit hit - wait 10s
-              toast({
-                title: "Rate Limit Detected",
-                description: "Pausing for 10 seconds to cool down...",
-                variant: "default",
-              });
-              await new Promise(resolve => setTimeout(resolve, 10000));
-              retryCount++;
-            } else {
-              throw err; // Fatal error
-            }
-          }
-        }
-
-        if (!result) throw new Error("Max retries exceeded");
-
-        // 2. Add to list
-        const newChapter: Chapter = {
-          id: Date.now().toString() + Math.random(),
-          title: result.title,
-          content: result.content,
-          wordCount: countWords(result.content),
-          sourceUrl: currentUrl,
-        };
-
-        setChapters(prev => [...prev, newChapter]); // Functional update to ensure fresh state
-
-        // 3. Check for next
-        if (result.nextUrl && result.nextUrl !== currentUrl) {
-          currentUrl = result.nextUrl;
-          // 4. Polite dynamic delay (1.5s to 3.5s)
-          const delay = Math.floor(Math.random() * 2000) + 1500;
-          await new Promise(resolve => setTimeout(resolve, delay));
-        } else {
-          currentUrl = "";
-        }
-
-        // Safety break
-        if (chapterCount > 50) {
-          toast({
-            title: "Sequence Limit Reached",
-            description: "Stopped after 50 chapters to prevent browser issues.",
-            variant: "default",
+      const { fetchChapterSequence, mockFetchUrl } = await import("@/lib/epub");
+      if (!isActive(run)) return;
+      const outcome = await fetchChapterSequence({
+        initialState: initial,
+        signal: run.controller.signal,
+        fetchChapter: (url, signal) => mockFetchUrl(url, { signal }),
+        onProgress: ({ chaptersFetched }) => {
+          if (isActive(run)) setImportStatus(`Fetching chapter ${chaptersFetched + 1}…`);
+        },
+        onCheckpoint: (next) => { if (isActive(run)) setSequence(next.pendingUrl ? { ...next, runId } : null); },
+        onRetryDeadline: (pendingUrl, retryAfterAt) => {
+          if (isActive(run)) setSequence((previous) => previous && { ...previous, pendingUrl, retryAfterAt });
+        },
+        onChapter: (chapter) => {
+          if (!isActive(run)) return;
+          addChapter({
+            id: crypto.randomUUID(), title: chapter.title, content: chapter.content,
+            wordCount: countChapterWords(chapter.content), sourceUrl: chapter.effectiveUrl ?? chapter.sourceUrl,
+            language: chapter.language,
           });
-          break;
-        }
-      }
-
-      if (!controller.signal.aborted) {
-        toast({
-          title: "Sequence Complete",
-          description: `Fetched ${chapterCount} chapters.`,
-        });
-        setUrlInput("");
-      }
-
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        toast({
-          title: "Sequence Interrupted",
-          description: getErrorMessage(error),
-          variant: "destructive",
-        });
-      }
-    } finally {
-      setToolStatus(null);
-      setIsFetchingSequence(false);
-      setAbortController(null);
-    }
-  };
-
-  const cancelFetch = () => {
-    if (abortController) {
-      abortController.abort();
-      setIsFetchingSequence(false);
-      toast({
-        title: "Stopped",
-        description: "Fetching sequence cancelled.",
-      });
-    }
-  };
-
-  const handlePreviewAo3Work = async () => {
-    if (!canFetchUrl || !isAo3Url || isAo3PreviewLoading || isImportingWork) return;
-
-    setIsAo3PreviewLoading(true);
-    setToolStatus("Detecting AO3 work...");
-    try {
-      const { fetchViaFirstPartyProxy, fetchAo3WorkManifest } = await import("@/lib/epub");
-      const manifest = await fetchAo3WorkManifest(trimmedUrlInput, fetchViaFirstPartyProxy);
-      setAo3Manifest(manifest);
-      toast({
-        title: "AO3 Work Detected",
-        description: `"${manifest.metadata.title}" by ${manifest.metadata.author} — ${manifest.chapters.length} chapter${manifest.chapters.length === 1 ? "" : "s"}.`,
-      });
-    } catch (error) {
-      setAo3Manifest(null);
-      toast({
-        title: "AO3 Detection Failed",
-        description: getErrorMessage(error),
-        variant: "destructive",
-      });
-    } finally {
-      setToolStatus(null);
-      setIsAo3PreviewLoading(false);
-    }
-  };
-
-  const handleImportAo3Work = async () => {
-    if (!ao3Manifest || isImportingWork) return;
-
-    const controller = new AbortController();
-    setWorkController(controller);
-    setIsImportingWork(true);
-    setResumableImport(null);
-    setWorkProgress({ completed: 0, total: ao3Manifest.chapters.length, currentTitle: "Starting…", currentUrl: "" });
-    setToolStatus("Importing AO3 work...");
-
-    try {
-      const { fetchViaFirstPartyProxy, importAo3WorkChapters } = await import("@/lib/epub");
-      const existingUrls = collectSourceUrls(chapters);
-      const outcome = await importAo3WorkChapters(ao3Manifest, fetchViaFirstPartyProxy, {
-        signal: controller.signal,
-        existingUrls,
-        onProgress: (progress) => setWorkProgress(progress),
-        // Append each chapter as it arrives (stable source-URL dedupe) so a
-        // reload mid-import keeps everything imported so far.
-        onChapter: (item) => {
-          const wordCount = countWords(item.content);
-          setChapters((prev) => appendUniqueChapter(prev, { ...item, wordCount }).chapters);
         },
       });
+      if (!isActive(run)) return;
+      setSequence(outcome.stopReason === "paused" ? { ...outcome.checkpoint, runId } : null);
+      const messages = {
+        complete: `Fetched ${outcome.checkpoint.chaptersFetched} chapters.`,
+        cycle: "A next-chapter link returned to an earlier page. The chapters already fetched were kept.",
+        "invalid-next": "The next chapter couldn't be fetched automatically. The chapters already fetched were kept. Use Manual Entry to continue.",
+        paused: "The source asked the importer to wait. Resume later to continue.",
+        limit: "Stopped at the 50-chapter limit. The chapters already fetched were kept.",
+        cancelled: "The chapters already fetched were kept.",
+      };
+      toast({ title: outcome.stopReason === "complete" ? "Sequence Complete" : "Sequence Stopped", description: messages[outcome.stopReason] });
+    } catch (error) {
+      if (isActive(run)) toast({ title: "Sequence Interrupted", description: getErrorMessage(error), variant: "destructive" });
+    } finally {
+      finishOperation(run);
+    }
+  }
 
-      if (outcome.cancelled) {
-        toast({
-          title: "Import Stopped",
-          description: outcome.imported.length > 0
-            ? `Kept ${outcome.imported.length} imported chapter${outcome.imported.length === 1 ? "" : "s"}.`
-            : "Import cancelled before any chapters were added.",
-        });
-      } else if (outcome.failed.length === 0) {
-        toast({
-          title: "Work Import Complete",
-          description: `Added ${outcome.imported.length} of ${ao3Manifest.chapters.length} chapters.`,
-        });
-        setUrlInput("");
-        setAo3Manifest(null);
+  async function handlePreviewAo3Work() {
+    if (!canFetchUrl || !isAo3Url) return;
+    const run = startOperation("detection", trimmedUrlInput, "Detecting AO3 chapters…");
+    if (!run) return;
+    try {
+      const { fetchViaFirstPartyProxy, fetchAo3WorkManifest } = await import("@/lib/epub");
+      if (!isActive(run)) return;
+      const signal = run.controller.signal;
+      const manifest = await fetchAo3WorkManifest(run.url, (url) => fetchViaFirstPartyProxy(url, { signal }), signal);
+      if (!isActive(run)) return;
+      setAo3Manifest(manifest);
+      toast({ title: "AO3 Work Detected", description: `${manifest.chapters.length} chapters detected.` });
+    } catch (error) {
+      if (isActive(run)) toast({ title: "AO3 Detection Failed", description: getErrorMessage(error), variant: "destructive" });
+    } finally {
+      finishOperation(run);
+    }
+  }
+
+  async function importWork(checkpoint?: PersistedWorkImport) {
+    const manifest = checkpoint?.manifest ?? ao3Manifest;
+    if (!manifest?.metadata.workId) return;
+    const workId = manifest.metadata.workId;
+    const input = checkpoint?.workUrl ?? trimmedUrlInput;
+    const operation = startOperation("work", input, "Starting AO3 import…");
+    if (!operation) return;
+    const runId = checkpoint?.runId ?? crypto.randomUUID();
+    rememberWork({
+      runId, manifest, workUrl: input, status: "in-progress",
+      removedChapterIds: checkpoint?.removedChapterIds, retryAfter: checkpoint?.retryAfter,
+    });
+    setAo3Manifest(null);
+    try {
+      const { fetchViaFirstPartyProxy, importAo3WorkChapters } = await import("@/lib/epub");
+      if (!isActive(operation)) return;
+      const signal = operation.controller.signal;
+      const outcome = await importAo3WorkChapters(manifest, (url) => fetchViaFirstPartyProxy(url, { signal }), {
+        signal,
+        retryAfter: checkpoint?.retryAfter,
+        onRetryDeadline: (chapterId, at) => {
+          if (isActive(operation) && pendingWork.current) {
+            rememberWork({ ...pendingWork.current, retryAfter: { chapterId, at } });
+          }
+        },
+        skippedChapterIds: skippedAo3Chapters(queue.current, manifest, pendingWork.current?.removedChapterIds),
+        onProgress: (progress) => {
+          if (isActive(operation)) setImportStatus(`AO3 import · ${progress.completed} added · ${progress.currentTitle}`);
+        },
+        onChapter: (chapter) => {
+          if (!isActive(operation) || pendingWork.current?.removedChapterIds?.includes(chapter.chapterId)) return;
+          addChapter({
+            ...chapter,
+            id: crypto.randomUUID(),
+            wordCount: countChapterWords(chapter.content),
+            ao3Source: { workId, chapterId: chapter.chapterId },
+            language: chapter.language ?? manifest.metadata.language,
+          }, manifest);
+        },
+      });
+      if (!isActive(operation)) return;
+      const pending = pendingWork.current;
+      const missing = pending ? countMissingChapters(pending, queue.current) : 0;
+      if (missing === 0) {
+        rememberWork(null);
+        toast({ title: "Work Import Complete", description: `Added ${outcome.imported.length} chapters.` });
       } else {
+        if (pending) rememberWork({ ...pending, retryAfter: outcome.retryAfter });
         toast({
-          title: outcome.imported.length > 0 ? "Import Partially Complete" : "Import Failed",
-          description: `Added ${outcome.imported.length} of ${ao3Manifest.chapters.length} chapters. ${outcome.failed.length} failed (first: ${outcome.failed[0].title} — ${outcome.failed[0].error}). Already-imported chapters were kept.`,
+          title: "Work Import Paused",
+          description: (outcome.paused ? outcome.failed.at(-1) : outcome.failed[0])?.error
+            ?? `${missing} chapters can still be imported.`,
           variant: "destructive",
         });
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
-        toast({
-          title: "Work Import Failed",
-          description: getErrorMessage(error),
-          variant: "destructive",
-        });
-      }
+      if (isActive(operation)) toast({ title: "Work Import Paused", description: getErrorMessage(error), variant: "destructive" });
     } finally {
-      setToolStatus(null);
-      setIsImportingWork(false);
-      setWorkController(null);
-      setWorkProgress(null);
+      finishOperation(operation);
     }
-  };
+  }
 
-  const cancelWorkImport = () => {
-    workController?.abort();
-  };
-
-  const applyAo3Metadata = () => {
+  function applyAo3Metadata() {
     if (!ao3Manifest) return;
     setBookTitle(ao3Manifest.metadata.title);
-    setAuthorName(ao3Manifest.metadata.author);
-    toast({
-      title: "Metadata Applied",
-      description: "Book title and author were set from the AO3 work.",
-    });
-  };
+    setAuthorName(ao3Manifest.metadata.authors?.join(", ") ?? ao3Manifest.metadata.author);
+    setAuthors(ao3Manifest.metadata.authors);
+    toast({ title: "Metadata Applied", description: "Book title and authors were set from the AO3 work." });
+  }
 
-  const handleAddManual = () => {
-    if (!canSaveManualChapter) return;
-
-    const newChapter: Chapter = {
-      id: Date.now().toString(),
-      title: manualTitle.trim(),
-      content: plainTextToChapterContent(manualContent),
+  function handleAddManual() {
+    if (!canSaveManualChapter || controlsLocked) return;
+    addChapter({
+      id: crypto.randomUUID(), title: manualTitle.trim(), content: plainTextToChapterContent(manualContent),
       wordCount: countWords(manualContent),
-    };
-
-    setChapters([...chapters, newChapter]);
+    });
     setManualTitle("");
     setManualContent("");
     setIsManualDialogOpen(false);
-    toast({
-      title: "Chapter Added",
-      description: `"${newChapter.title}" added to binder.`,
+    toast({ title: "Chapter Added" });
+  }
+
+  function handleRemoveChapter(id: string) {
+    if (controlsLocked) return;
+    const chapter = queue.current.find((entry) => entry.id === id);
+    const run = pendingWork.current;
+    const chapterId = chapter && run && getAo3ChapterId(chapter, run.manifest);
+    if (run && chapterId) rememberWork({ ...run, removedChapterIds: [...(run.removedChapterIds ?? []), chapterId] });
+    replaceChapters(queue.current.filter((entry) => entry.id !== id));
+  }
+
+  async function handleClearBinder() {
+    if (!window.confirm("Clear all chapters, metadata, and interrupted imports from this device?")) return;
+    stopOperation(false);
+    const cleared = await autosave.clear(() => {
+      replaceChapters([]);
+      rememberWork(null);
+      setSequence(null);
+      setAo3Manifest(null);
+      setUrlInput("");
+      setBookTitle(BINDER_DEFAULTS.bookTitle);
+      setAuthorName(BINDER_DEFAULTS.authorName);
+      setAuthors(undefined);
+      setLanguage("");
+      setFont(BINDER_DEFAULTS.font);
+      setSpacing(BINDER_DEFAULTS.spacing);
+      setDropCaps(BINDER_DEFAULTS.dropCaps);
+      setOutputFormat(BINDER_DEFAULTS.outputFormat);
+      handleRemoveCover();
+      setIsManualDialogOpen(false);
+      setManualTitle("");
+      setManualContent("");
     });
-  };
-
-  const handleRemoveChapter = (id: string) => {
-    setChapters(chapters.filter((c) => c.id !== id));
-  };
-
-  const handleResumeImport = () => {
-    if (!resumableImport || isImportingWork) return;
-    setUrlInput(resumableImport.workUrl);
-    setAo3Manifest(resumableImport.manifest);
-    setResumableImport(null);
-    toast({
-      title: "Import Ready to Resume",
-      description: "Press “Import All” to fetch the remaining chapters. Completed chapters will be skipped.",
-    });
-  };
-
-  const handleDiscardResumableImport = () => {
-    setResumableImport(null);
-    toast({
-      title: "Interrupted Import Discarded",
-      description: "Already-restored chapters were kept in the binder.",
-    });
-  };
-
-  const handleClearBinder = () => {
-    if (chapters.length === 0 && !ao3Manifest && !resumableImport) return;
-    const confirmed = window.confirm(
-      "Start a new binder? This removes all chapters and any interrupted import from this device. This cannot be undone.",
-    );
-    if (!confirmed) return;
-    setChapters([]);
-    setAo3Manifest(null);
-    setResumableImport(null);
-    void clearBinderSnapshot();
-    toast({
-      title: "New Binder Started",
-      description: "All chapters and saved import progress were cleared from this device.",
-    });
-  };
-
+    if (cleared) toast({ title: "New Binder Started" });
+  }
   const handleDownload = async () => {
+    if (controlsLocked || exportActive.current) return;
+    if (language.trim() && !normalizeLanguageTag(language)) {
+      toast({ title: "Check Book Language", description: "Enter a valid language tag or leave it blank for automatic selection.", variant: "destructive" });
+      return;
+    }
     if (isCoverProcessing) {
       toast({
         title: "Cover Still Being Checked",
@@ -591,17 +463,22 @@ export default function Home() {
       return;
     }
 
+    exportActive.current = true;
     setIsExporting(true);
+    const metadata = {
+      title: bookTitle,
+      author: authorName,
+      authors,
+      language: bookLanguage(chapters, language),
+      cover: coverImage,
+    };
     try {
       if (outputFormat === 'reader') {
         setToolStatus("Loading Reader Mode exporter...");
         const { generateReaderModeHTML } = await import("@/lib/epub");
         setToolStatus("Generating Reader Mode file...");
-        await generateReaderModeHTML(chapters, {
-          title: bookTitle,
-          author: authorName,
-          cover: coverImage,
-        });
+        await generateReaderModeHTML(chapters, metadata);
+        trackBinderAction("binder_reader_html_download_requested");
         toast({
           title: "Reader Mode HTML Ready",
           description: "Your file has been generated.",
@@ -610,15 +487,12 @@ export default function Home() {
         setToolStatus("Loading EPUB exporter...");
         const { generateEpub } = await import("@/lib/epub");
         setToolStatus("Generating EPUB...");
-        await generateEpub(chapters, {
-          title: bookTitle,
-          author: authorName,
-          cover: coverImage,
-        }, {
+        await generateEpub(chapters, metadata, {
           font,
           spacing,
           dropCaps
         });
+        trackBinderAction("binder_epub_download_requested");
         toast({
           title: "Download Started",
           description: "Your EPUB is being generated.",
@@ -631,13 +505,14 @@ export default function Home() {
         variant: "destructive",
       });
     } finally {
+      exportActive.current = false;
       setToolStatus(null);
       setIsExporting(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-background text-foreground font-sans">
+    <div className="min-h-screen flex flex-col bg-background text-foreground font-sans" onClickCapture={autosave.leave}>
       <SiteHeader />
 
       {/* Main Content */}
@@ -654,38 +529,45 @@ export default function Home() {
           </p>
         </section>
 
-        {resumableImport && !isImportingWork && (
-          <section
-            className="mb-6 mx-auto max-w-3xl rounded-lg border border-border bg-card/50 p-4 space-y-3"
-            aria-live="polite"
-            aria-label="Interrupted import"
-          >
-            <div className="space-y-1">
-              <p className="text-sm font-bold text-foreground">Interrupted AO3 import found on this device</p>
-              <p className="text-sm text-muted-foreground leading-relaxed">
-                “{resumableImport.manifest.metadata.title}” by {resumableImport.manifest.metadata.author} —{" "}
-                {getRemainingChapters(resumableImport.manifest, collectSourceUrls(chapters)).length} of{" "}
-                {resumableImport.manifest.chapters.length} chapters still missing. Completed chapters are already in
-                the binder and will be skipped.
-              </p>
-            </div>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <Button
-                type="button"
-                className="bg-primary text-primary-foreground hover:bg-primary/90"
-                onClick={handleResumeImport}
-              >
-                <Download className="mr-2 h-4 w-4" />
-                Resume Import
-              </Button>
-              <Button type="button" variant="ghost" onClick={handleDiscardResumableImport}>
-                Discard
-              </Button>
-            </div>
+        <div className="mb-4 text-sm text-muted-foreground" role="status">
+          {autosave.state.kind === "loading" && "Opening local binder…"}
+          {autosave.state.kind === "saving" && "Saving binder on this device…"}
+          {autosave.state.kind === "saved" && "Binder saved on this device"}
+          {autosave.state.kind === "clearing" && "Clearing the saved binder…"}
+          {autosave.state.kind === "error" && `Autosave paused. ${autosave.state.message}`}
+        </div>
+        {autosave.state.kind === "error" && (
+          <div className="mb-4 flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => void autosave.retry()}>Retry Autosave</Button>
+            <Button variant="outline" onClick={autosave.reload}>Reload Saved Binder</Button>
+            {autosave.hasUnsavedEdits && (
+              <Button variant="outline" onClick={() => void autosave.retry(true)}>Save This Tab’s Binder</Button>
+            )}
+          </div>
+        )}
+        {operation && (
+          <section className="mb-6 rounded-lg border border-border bg-card/50 p-4">
+            <p role="status" className="mb-2 text-sm">{importStatus}</p>
+            <Button type="button" variant="destructive" onClick={() => stopOperation()}>Stop Import</Button>
           </section>
         )}
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        {resumableImport && !operation && !controlsLocked && (
+          <section className="mb-6 rounded-lg border border-border bg-card/50 p-4 space-y-3" aria-label="Interrupted AO3 import">
+            <p className="text-sm">
+              {resumableImport.manifest.metadata.title} · {countMissingChapters(resumableImport, chapters)} chapters left to import.
+            </p>
+            <Button type="button" onClick={() => void importWork(resumableImport)}>Resume AO3 Import</Button>
+            <Button type="button" variant="ghost" onClick={() => rememberWork(null)}>Discard Import Progress</Button>
+          </section>
+        )}
+        {sequence && !operation && !controlsLocked && (
+          <section className="mb-6 rounded-lg border border-border bg-card/50 p-4 space-y-3" aria-label="Interrupted chapter sequence">
+            <p className="text-sm">Chapter sequence paused · {sequence.chaptersFetched} chapters fetched.</p>
+            <Button type="button" onClick={() => void handleFetchSequence(sequence)}>Resume Chapter Sequence</Button>
+            <Button type="button" variant="ghost" onClick={() => setSequence(null)}>Discard Sequence Progress</Button>
+          </section>
+        )}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8" inert={controlsLocked}>
 
           {/* Left Column: Input Tools */}
           <div className="lg:col-span-1 space-y-6">
@@ -711,18 +593,15 @@ export default function Home() {
                           id="url-input"
                           placeholder="https://archiveofourown.org/..."
                           value={urlInput}
-                          onChange={(e) => {
-                            setUrlInput(e.target.value);
-                            if (ao3Manifest) setAo3Manifest(null);
-                          }}
+                          onChange={(event) => changeUrl(event.target.value)}
                           className="bg-input border-border text-foreground"
                           aria-invalid={trimmedUrlInput.length > 0 && !isLikelyValidUrl(trimmedUrlInput)}
                         />
                       </div>
                       <p className="text-xs text-muted-foreground" aria-live="polite">
                         {trimmedUrlInput.length > 0 && !isLikelyValidUrl(trimmedUrlInput)
-                          ? "Enter a full URL starting with http:// or https://."
-                          : "Best with AO3, RoyalRoad, and readable article pages. Wattpad usually needs manual entry."}
+                          ? "Enter a full http:// or https:// URL without a username or password."
+                          : fetchRestriction ?? "Best with AO3 and readable article pages. Royal Road uses Manual Entry."}
                       </p>
                       <ul className="grid gap-1 text-xs text-muted-foreground" aria-label="Supported workflows">
                         <li className="flex items-center gap-1.5">
@@ -747,7 +626,7 @@ export default function Home() {
                           id="multi-chapter"
                           checked={isMultiChapter}
                           onCheckedChange={(checked) => setIsMultiChapter(checked === true)}
-                          disabled={isFetchingSequence}
+                          disabled={Boolean(operation)}
                         />
                         <Label htmlFor="multi-chapter" className="text-xs font-normal cursor-pointer">
                           Try to fetch following chapters automatically
@@ -765,9 +644,9 @@ export default function Home() {
                               variant="secondary"
                               className="w-full"
                               onClick={handlePreviewAo3Work}
-                              disabled={!canFetchUrl || isAo3PreviewLoading}
+                              disabled={!canFetchUrl}
                             >
-                              {isAo3PreviewLoading ? (
+                              {operation?.kind === "detection" ? (
                                 <>
                                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                                   Detecting chapters...
@@ -780,7 +659,7 @@ export default function Home() {
                             <div className="space-y-2">
                               <div className="text-xs text-foreground">
                                 <p className="font-bold font-serif text-sm break-words">{ao3Manifest.metadata.title}</p>
-                                <p className="text-muted-foreground break-words">by {ao3Manifest.metadata.author}</p>
+                                <p className="text-muted-foreground break-words">by {ao3Manifest.metadata.authors?.join(", ") ?? ao3Manifest.metadata.author}</p>
                                 <p className="text-muted-foreground">
                                   {ao3Manifest.chapters.length} chapter{ao3Manifest.chapters.length === 1 ? "" : "s"} detected
                                 </p>
@@ -795,27 +674,16 @@ export default function Home() {
                                   <p className="mt-1">…and {ao3Manifest.chapters.length - 30} more</p>
                                 )}
                               </div>
-                              {workProgress && (
-                                <p className="text-xs text-muted-foreground">
-                                  Importing {workProgress.completed} of {workProgress.total}: {workProgress.currentTitle}
-                                </p>
-                              )}
                               <div className="flex flex-col gap-2">
-                                {isImportingWork ? (
-                                  <Button type="button" variant="destructive" className="w-full" onClick={cancelWorkImport}>
-                                    <X className="mr-2 h-4 w-4" />
-                                    Stop Import{workProgress ? ` (${workProgress.completed}/${workProgress.total})` : ""}
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    type="button"
-                                    className="w-full bg-primary text-primary-foreground hover:bg-primary/90"
-                                    onClick={handleImportAo3Work}
-                                  >
-                                    <Download className="mr-2 h-4 w-4" />
-                                    Import All {ao3Manifest.chapters.length} Chapters
-                                  </Button>
-                                )}
+                                <Button
+                                  type="button"
+                                  className="w-full bg-primary text-primary-foreground hover:bg-primary/90"
+                                  onClick={() => void importWork()}
+                                  disabled={!canFetchUrl}
+                                >
+                                  <Download className="mr-2 h-4 w-4" />
+                                  Import All {ao3Manifest.chapters.length} Chapters
+                                </Button>
                                 <div className="flex gap-2">
                                   <Button
                                     type="button"
@@ -823,9 +691,9 @@ export default function Home() {
                                     size="sm"
                                     className="flex-1"
                                     onClick={applyAo3Metadata}
-                                    disabled={isImportingWork}
+                                    disabled={Boolean(operation)}
                                   >
-                                    Use Title & Author
+                                    Use Title & Authors
                                   </Button>
                                   <Button
                                     type="button"
@@ -833,7 +701,7 @@ export default function Home() {
                                     size="sm"
                                     className="flex-1"
                                     onClick={() => setAo3Manifest(null)}
-                                    disabled={isImportingWork}
+                                    disabled={Boolean(operation)}
                                   >
                                     Clear Preview
                                   </Button>
@@ -896,34 +764,14 @@ export default function Home() {
                       </AccordionItem>
                     </Accordion>
 
-                    {isFetchingSequence ? (
-                      <Button
-                        onClick={cancelFetch}
-                        variant="destructive"
-                        className="w-full"
-                      >
-                        <X className="mr-2 h-4 w-4" />
-                        Stop Fetching (Chapter {fetchProgress.current})
-                      </Button>
-                    ) : (
-                      <Button
-                        onClick={handleFetchUrl}
-                        disabled={!canFetchUrl}
-                        className="w-full bg-primary text-primary-foreground hover:bg-primary/90"
-                      >
-                        {isLoading || isFetchingSequence ? (
-                          <>
-                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                            {toolStatus || (isMultiChapter ? `Fetching chapter ${fetchProgress.current || 1}...` : "Fetching...")}
-                          </>
-                        ) : (
-                          <>
-                            <LinkIcon className="mr-2 h-4 w-4" />
-                            {isMultiChapter ? 'Start Chapter Fetch Sequence' : 'Fetch Chapter'}
-                          </>
-                        )}
-                      </Button>
-                    )}
+                    <Button
+                      onClick={handleFetchUrl}
+                      disabled={!canFetchUrl}
+                      className="w-full bg-primary text-primary-foreground hover:bg-primary/90"
+                    >
+                      <LinkIcon className="mr-2 h-4 w-4" />
+                      {isMultiChapter ? "Start Chapter Fetch Sequence" : "Fetch Chapter"}
+                    </Button>
                   </TabsContent>
 
                   <TabsContent value="manual" className="space-y-4">
@@ -940,6 +788,7 @@ export default function Home() {
                         <DialogContent className="sm:max-w-[600px] bg-card border-border text-foreground">
                           <DialogHeader>
                             <DialogTitle>Add Custom Chapter</DialogTitle>
+                            <DialogDescription>Enter a title and paste or type the chapter text.</DialogDescription>
                           </DialogHeader>
                           <div className="space-y-4 py-4">
                             <div className="space-y-2">
@@ -981,10 +830,12 @@ export default function Home() {
             <MetadataPanel
               bookTitle={bookTitle}
               authorName={authorName}
+              language={language}
               coverPreview={coverPreview}
               isCoverProcessing={isCoverProcessing}
               onBookTitleChange={setBookTitle}
-              onAuthorNameChange={setAuthorName}
+              onAuthorNameChange={(name) => { setAuthorName(name); setAuthors(undefined); }}
+              onLanguageChange={setLanguage}
               onCoverUpload={handleCoverUpload}
               onRemoveCover={handleRemoveCover}
             />
@@ -996,6 +847,7 @@ export default function Home() {
             outputFormat={outputFormat}
             isExporting={isExporting || isCoverProcessing}
             toolStatus={isCoverProcessing ? "Checking cover image…" : toolStatus}
+            canClear={autosave.state.kind === "saved" || autosave.state.kind === "saving"}
             onClearChapters={handleClearBinder}
             onRemoveChapter={handleRemoveChapter}
             onDownload={handleDownload}
@@ -1005,7 +857,7 @@ export default function Home() {
 
         {/* Mobile Sticky Download Button */}
         {chapters.length > 0 && (
-          <div className="fixed bottom-0 left-0 right-0 p-4 bg-card border-t border-border lg:hidden z-50 shadow-xl space-y-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+          <div inert={controlsLocked} className="fixed bottom-0 left-0 right-0 p-4 bg-card border-t border-border lg:hidden z-50 shadow-xl space-y-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
             <OutputControls
               outputFormat={outputFormat}
               onOutputFormatChange={setOutputFormat}

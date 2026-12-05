@@ -1,6 +1,6 @@
 import JSZip from "jszip";
 import saveAs from "file-saver";
-import { escapeXml, type BookMetadata, type Chapter } from "@/lib/chapter";
+import { bookLanguage, escapeXml, normalizeLanguageTag, type BookMetadata, type Chapter } from "@/lib/chapter";
 import { sanitizeContent } from "@/lib/content/sanitize";
 import { inspectSafeRasterHeader } from "@/lib/epubContent";
 import { generateCustomCSS, type ExportOptions } from "./options";
@@ -40,7 +40,7 @@ function normalizeChapterLinks(body: Element, sourceUrl?: string): void {
 
 function sanitizeXhtmlContent(content: string, sourceUrl?: string): string {
   const cleanContent = removeInvalidXmlCharacters(content);
-  const safeContent = sanitizeContent(cleanContent);
+  const safeContent = sanitizeContent(cleanContent, sourceUrl);
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") return safeContent;
 
   try {
@@ -109,7 +109,11 @@ export async function createEpubBlob(
     const date = new Date().toISOString().split(".")[0] + "Z";
     const uuid = crypto.randomUUID();
     const bookTitle = getBookTitle(metadata.title);
-    const creatorMetadata = removeInvalidXmlCharacters(metadata.author).trim() ? `<dc:creator>${cleanXmlText(metadata.author)}</dc:creator>` : "";
+    const creatorMetadata = (metadata.authors ?? [metadata.author])
+      .filter((author) => removeInvalidXmlCharacters(author).trim())
+      .map((author) => `<dc:creator>${cleanXmlText(author)}</dc:creator>`)
+      .join("\n    ");
+    const language = bookLanguage(chapters, metadata.language);
     const cssContent = generateCustomCSS(options || {});
     const coverMediaType = metadata.cover
       ? getCoverMediaType(metadata.cover)
@@ -140,10 +144,11 @@ export async function createEpubBlob(
       const filename = `chapter_${index + 1}.xhtml`;
       const safeContent = sanitizeXhtmlContent(chapter.content, chapter.sourceUrl);
       const safeTitle = cleanXmlText(getChapterTitle(chapter, index));
+      const chapterLanguage = normalizeLanguageTag(chapter.language) ?? language;
 
       const htmlContent = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${chapterLanguage}" xml:lang="${chapterLanguage}">
 <head>
   <title>${safeTitle}</title>
   <meta charset="UTF-8" />
@@ -164,7 +169,7 @@ export async function createEpubBlob(
       .join("\n      ");
     const navContent = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${language}" xml:lang="${language}">
 <head>
   <title>Contents - ${cleanXmlText(bookTitle)}</title>
   <meta charset="UTF-8" />
@@ -200,7 +205,7 @@ export async function createEpubBlob(
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:title>${cleanXmlText(bookTitle)}</dc:title>
     ${creatorMetadata}
-    <dc:language>en</dc:language>
+    <dc:language>${language}</dc:language>
     <dc:identifier id="BookId">urn:uuid:${uuid}</dc:identifier>
     <meta property="dcterms:modified">${date}</meta>
   </metadata>

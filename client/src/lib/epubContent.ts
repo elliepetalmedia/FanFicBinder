@@ -1,5 +1,6 @@
 import { parseSafeEpubXml, type EpubPackage, type EpubReader } from "./epubPackage";
 import type { InspectionCover, InspectionDocument } from "./epubInspectionResult";
+import { preflightPngColorProfile } from "./pngColorProfile";
 
 export const EPUB_CONTENT_LIMITS = {
   maxDocumentBytes: 2 * 1024 * 1024,
@@ -8,6 +9,7 @@ export const EPUB_CONTENT_LIMITS = {
   maxCoverBytes: 8 * 1024 * 1024,
   maxCoverDimension: 4_096,
   maxCoverPixels: 8_000_000,
+  maxPngColorProfileBytes: 1024 * 1024,
   thumbnailDimension: 768,
   coverDecodeMs: 5_000,
 } as const;
@@ -825,6 +827,10 @@ export async function createSafeCoverThumbnail(
   let bitmap: ImageBitmap | undefined;
   let canvas: HTMLCanvasElement | undefined;
   try {
+    if (header.format === "image/png") {
+      await preflightPngColorProfile(bytes, EPUB_CONTENT_LIMITS.maxPngColorProfileBytes, options.signal);
+      checkInspection(options);
+    }
     bitmap = await decodeCoverBitmap(imageBlob, options);
     checkInspection(options);
     if (

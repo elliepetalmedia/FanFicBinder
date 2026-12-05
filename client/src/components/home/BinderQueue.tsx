@@ -13,6 +13,7 @@ interface BinderQueueProps {
   outputFormat: "epub" | "reader";
   isExporting: boolean;
   toolStatus: string | null;
+  canClear: boolean;
   onClearChapters: () => void;
   onRemoveChapter: (id: string) => void;
   onDownload: () => void;
@@ -25,6 +26,7 @@ export function BinderQueue({
   outputFormat,
   isExporting,
   toolStatus,
+  canClear,
   onClearChapters,
   onRemoveChapter,
   onDownload,
@@ -41,7 +43,7 @@ export function BinderQueue({
             {chapters.length}
           </span>
         </h2>
-        {chapters.length > 0 && (
+        {canClear && (
           <Button variant="ghost" size="sm" onClick={onClearChapters} className="text-destructive hover:text-destructive/80">
             Clear All
           </Button>

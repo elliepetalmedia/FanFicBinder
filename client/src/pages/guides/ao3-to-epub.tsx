@@ -39,7 +39,7 @@ export default function Ao3ToEpubGuide() {
           <li>Set the cover and formatting, then export the binder as EPUB.</li>
         </ol>
         <p>
-          If the work is very long, import in one pass and check the imported chapter count against the preview count before you export. A missing chapter is easier to spot by comparing those counts than by reading through the finished EPUB.
+          For long works, the importer may pause to respect request limits. Check the queue and resume any chapters you want before exporting.
         </p>
       </PublicSection>
 
@@ -54,21 +54,18 @@ export default function Ao3ToEpubGuide() {
 
       <PublicSection title="When fetching is blocked">
         <p>
-          Whole-work import supports publicly accessible works only. Login-restricted works, adult-consent gates that cannot be confirmed automatically, and rate-limited pages will not import. In those cases, copy the chapter text from your browser and use Manual Entry instead — the EPUB output is the same.
-        </p>
-        <p>
-          Manual Entry always adds a chapter to the end of the binder, and there is no way to move a chapter afterward. That matters for the next section: do not use Manual Entry to fill a gap in the middle of a binder that already contains later chapters.
+          Whole-work import supports publicly accessible works only. For a restricted chapter, open it in your browser and use Manual Entry if you have access. Manual entries go at the end of the queue.
         </p>
       </PublicSection>
 
       <PublicSection title="If a chapter in the middle fails to import">
         <p>
-          For example, if chapters 1 and 3 import but chapter 2 fails, manually adding chapter 2 gives the wrong order: 1, 3, 2. The binder queue lets you remove a chapter, but it has no reordering controls, so do not add a missing middle chapter that way.
+          Choose <strong>Resume AO3 Import</strong> to retry the missing chapter. If chapters 1 and 3 are already in the queue, chapter 2 goes between them. The EPUB and Reader Mode HTML follow the queue’s order.
         </p>
         <ol className="list-decimal pl-6 space-y-2">
-          <li>First, check the binder queue. If every missing chapter comes after every chapter already in the binder, because the import stopped rather than skipping ahead, continue with Import All again in the same session, or, after reloading the page, Resume Import to restore the preview and then Import All. Both paths skip chapters already in the binder and append the remaining chapters in manifest order, so the order stays correct.</li>
-          <li>If a later chapter is already in the binder, start a new binder and import the whole work again, in case the failure was temporary, such as a rate limit. If the same chapter still fails, export the partial work without it rather than inserting it out of order.</li>
-          <li>If you already added a missing chapter manually, remove every chapter that should come after it, then fetch those later chapters one by one in order with URL Fetcher, so they land after the manual chapter. Do not run Import All after a manual addition: a manual chapter has no source URL for the importer to skip, so Import All will try that chapter again and can add a duplicate.</li>
+          <li>Resume skips queued chapters and chapters you removed during that import. Start a fresh work import if you want to add a removed chapter back.</li>
+          <li>Existing entries keep their relative order. A retried chapter goes after its closest preceding chapter from the same work, before its closest following chapter if there is no preceding chapter, or at the end if neither is present.</li>
+          <li>A manual entry has no AO3 chapter identity. Remove the manual copy before resuming if you used it to fill the same gap.</li>
         </ol>
       </PublicSection>
 
@@ -77,7 +74,7 @@ export default function Ao3ToEpubGuide() {
           <strong>Do I need an AO3 account?</strong> No, for publicly accessible works. Whole-work import works from a public work or chapter URL. Login-restricted works are not supported by this path.
         </p>
         <p>
-          <strong>Can I stop a long import halfway?</strong> Yes. Stop any time and keep the chapters that already arrived. Your binder stays on the same device and browser, so you can continue from there. If you are still in the same session, click Import All again; chapters already in the binder are skipped. If you reload the page, look for the interrupted import notice, click Resume Import to restore the preview, and then click Import All. Resume Import on its own does not fetch chapters. Do not manually add the missing chapters first, or they will land at the end of the binder instead of in their correct place.
+          <strong>Can I stop a long import halfway?</strong> Yes. Stop any time and keep the chapters that arrived. Once the binder shows it is saved, you can reload in the same browser and choose Resume AO3 Import to continue.
         </p>
         <p>
           <strong>What if the chapter list looks wrong?</strong> Do not export yet. Check that you pasted a work or chapter URL for the correct work, not a search, bookmark, or series page, then preview again before importing.

@@ -32,7 +32,7 @@ export default function FAQ() {
           <li>Review the binder queue as chapters are added.</li>
         </ol>
         <p className="text-sm text-muted-foreground">
-          Sequence fetching works best when a page exposes a clear next-chapter link. AO3 and RoyalRoad are the first-pass optimized paths.
+          Sequence fetching works best when a page exposes a clear next-chapter link. AO3 has a dedicated whole-work workflow. Royal Road chapters use Manual Entry.
         </p>
       </PublicSection>
 

@@ -14,6 +14,7 @@ import {
   renderRecapCard, canvasToPngBlob, getRecapPngFilename, getRecapContrastRatio, RECAP_THEMES, RECAP_FORMATS,
   type RecapThemeId, type RecapFormatId, type RecapCardModel,
 } from "@/lib/recapCard";
+import { getPreparedRecapFile, startRecapFileShare } from "@/lib/recapShare";
 import { trackRecapEvent } from "@/lib/recapAnalytics";
 
 const EMPTY_INPUTS: RecapInputs = {
@@ -58,6 +59,8 @@ export default function FanfictionWrapped() {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [manualCopy, setManualCopy] = useState(false);
+  const [preparedShare, setPreparedShare] = useState<{ key: string; file: File } | null>(null);
+  const [sharePreparationError, setSharePreparationError] = useState("");
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const validationSummaryRef = useRef<HTMLDivElement>(null);
   const started = useRef(false);
@@ -91,15 +94,30 @@ export default function FanfictionWrapped() {
   const cardKey = JSON.stringify({ card, theme, format, accent });
   const previewReady = generated && !!card && !renderError && renderedKey === cardKey;
   const shareText = card ? buildRecapText({ ...card, heading: example ? `Example — ${card.heading}` : card.heading, stats: [...card.stats] }) : "";
+  const preparedShareFile = getPreparedRecapFile(preparedShare, cardKey);
+  const sharePreparationStatus = previewReady && !preparedShareFile
+    ? sharePreparationError === cardKey
+      ? "The recap image could not be prepared for sharing. Use Download PNG or Copy text recap."
+      : "Preparing image for sharing…"
+    : "";
   useEffect(() => { if (validationAttempt > 0) validationSummaryRef.current?.focus(); }, [validationAttempt]);
 
   useEffect(() => {
+    let current = true;
     setStatus("");
-    if (!generated || !card || !canvasRef.current) return;
+    setPreparedShare(null);
+    setSharePreparationError("");
+    if (!generated || !card || !canvasRef.current) return () => { current = false; };
+    const canvas = canvasRef.current;
     try {
-      renderRecapCard(canvasRef.current, card, theme, format, accent || undefined);
+      renderRecapCard(canvas, card, theme, format, accent || undefined);
       setRenderedKey(cardKey);
       setRenderError("");
+      void canvasToPngBlob(canvas).then((blob) => {
+        if (current) setPreparedShare({ key: cardKey, file: new File([blob], getRecapPngFilename(format), { type: "image/png" }) });
+      }).catch(() => {
+        if (current) setSharePreparationError(cardKey);
+      });
       if (generateRequested.current) {
         generateRequested.current = false;
         trackRecapEvent("fanfic_recap_generated");
@@ -107,10 +125,12 @@ export default function FanfictionWrapped() {
     } catch {
       setRenderedKey("");
       setRenderError("This card could not be rendered readably. Try fewer statistics or a shorter heading, or select the vertical format.");
+      setSharePreparationError(cardKey);
       generateRequested.current = false;
     }
     // cardKey contains all text and styling; state-only feedback must not redraw.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => { current = false; };
   }, [cardKey, generated, attempt]);
 
   function markStarted() {
@@ -155,25 +175,31 @@ export default function FanfictionWrapped() {
         if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
         await navigator.clipboard.writeText(shareText);
         setManualCopy(false); setStatus("Text recap copied to clipboard."); trackRecapEvent("fanfic_recap_text_copied");
+      } else if (action === "share") {
+        if (!preparedShareFile) {
+          setStatus("The recap image is still being prepared. Try sharing again when it is ready.");
+          return;
+        }
+        const sharePromise = startRecapFileShare(navigator, preparedShareFile, {
+          title: "Fanfiction reading recap",
+          text: shareText,
+          url: RECAP_CANONICAL_URL,
+        });
+        if (!sharePromise) {
+          setStatus("Image sharing is unavailable on this browser. Use Download PNG or Copy text recap instead.");
+          return;
+        }
+        await sharePromise;
+        setStatus("Your device’s share operation completed. This does not confirm publication."); trackRecapEvent("fanfic_recap_share_completed");
       } else {
         if (!canvasRef.current) throw new Error("Canvas unavailable");
         const blob = await canvasToPngBlob(canvasRef.current);
         const filename = getRecapPngFilename(format);
-        if (action === "share") {
-          const file = new File([blob], filename, { type: "image/png" });
-          if (!navigator.share || !navigator.canShare?.({ files: [file] })) {
-            setStatus("Image sharing is unavailable on this browser. Use Download PNG or Copy text recap instead.");
-            return;
-          }
-          await navigator.share({ files: [file], title: "Fanfiction reading recap", text: shareText, url: RECAP_CANONICAL_URL });
-          setStatus("Your device’s share operation completed. This does not confirm publication."); trackRecapEvent("fanfic_recap_share_completed");
-        } else {
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement("a");
-          link.href = url; link.download = filename;
-          try { document.body.appendChild(link); link.click(); setStatus("PNG download requested. Check your browser’s downloads; saving is controlled by your browser."); trackRecapEvent("fanfic_recap_image_downloaded"); }
-          finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30_000); }
-        }
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url; link.download = filename;
+        try { document.body.appendChild(link); link.click(); setStatus("PNG download requested. Check your browser’s downloads; saving is controlled by your browser."); trackRecapEvent("fanfic_recap_image_downloaded"); }
+        finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30_000); }
       }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") setStatus("Sharing cancelled. Nothing was published by this tool.");
@@ -262,9 +288,9 @@ export default function FanfictionWrapped() {
           <div className="flex flex-wrap gap-2">
             <Button type="button" className="min-h-11" disabled={!previewReady || busy} onClick={() => performAction("download")}>Download PNG</Button>
             <Button type="button" variant="outline" className="min-h-11" disabled={!generated || !card || busy} onClick={() => performAction("copy")}>Copy text recap</Button>
-            <Button type="button" variant="outline" className="min-h-11" disabled={!previewReady || busy} onClick={() => performAction("share")}>Share with device</Button>
+            <Button type="button" variant="outline" className="min-h-11" disabled={!previewReady || !preparedShareFile || busy} onClick={() => performAction("share")}>Share with device</Button>
           </div>
-          <p role="status" aria-live="polite" className="min-h-6 text-sm">{busy ? "Preparing your recap…" : status}</p>
+          <p role="status" aria-live="polite" className="min-h-6 text-sm">{busy ? "Preparing your recap…" : status || sharePreparationStatus}</p>
           {manualCopy && card && <div className="space-y-2"><label htmlFor="recap-manual-copy" className="block text-sm font-medium">Text recap for manual copying</label><textarea id="recap-manual-copy" readOnly value={shareText} onFocus={(event) => event.currentTarget.select()} rows={12} className="w-full rounded-md border border-input bg-background p-3 text-sm" /></div>}
           {generated && result.model && <ul className="text-sm text-muted-foreground list-disc pl-5 space-y-2">{result.model.assumptions.map((assumption) => <li key={assumption}>{assumption}</li>)}</ul>}
           <p className="text-sm text-muted-foreground">PNG export uses system fonts on your device. Glyph appearance, especially emoji, can vary; check the preview before downloading. Each card includes a small FanFicBinder attribution.</p>

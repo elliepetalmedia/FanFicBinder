@@ -1,13 +1,14 @@
 import {
   detectAo3AccessGate,
+  extractAo3ChapterSections,
+  isAo3Host,
   normalizeAo3WorkUrl,
   parseAo3Chapter,
-  parseAo3FullWorkChapterTitles,
   parseAo3Manifest,
   parseAo3Metadata,
   parseAo3WorkId,
-  splitAo3FullWorkChapters,
 } from "@/lib/sources/ao3";
+import { ProxyFetchError } from "@/lib/fetch/proxyContract";
 import type { WorkManifest } from "@/lib/sources/types";
 
 export interface WorkImportProgress {
@@ -18,9 +19,11 @@ export interface WorkImportProgress {
 }
 
 export interface ImportedWorkChapter {
+  chapterId: string;
   title: string;
   content: string;
   sourceUrl: string;
+  language?: string;
 }
 
 export interface FailedChapter {
@@ -33,9 +36,17 @@ export interface WorkImportOutcome {
   imported: ImportedWorkChapter[];
   failed: FailedChapter[];
   cancelled: boolean;
+  paused: boolean;
+  retryAfter?: { chapterId: string; at: string };
 }
 
-export type HtmlFetcher = (url: string) => Promise<string>;
+export interface HtmlFetchResponse {
+  content: string;
+  effectiveUrl: string;
+}
+
+export type HtmlFetchResult = string | HtmlFetchResponse;
+export type HtmlFetcher = (url: string) => Promise<HtmlFetchResult>;
 
 export interface WorkImportOptions {
   signal?: AbortSignal;
@@ -47,13 +58,53 @@ export interface WorkImportOptions {
   onChapter?: (chapter: ImportedWorkChapter) => void;
   /** Canonical chapter URLs already in the binder; these are skipped. */
   existingUrls?: Set<string> | string[];
-  /** Polite pause between chapter requests. Default 1200ms. */
+  /** Stable source chapter IDs already present or explicitly removed for this run. */
+  skippedChapterIds?: ReadonlySet<string>;
+  retryAfter?: { chapterId: string; at: string };
+  onRetryDeadline?: (chapterId: string, at: string) => void;
+  /** Optional pause between chapter requests. The shared fetch layer handles default pacing. */
   delayMs?: number;
   maxRetries?: number;
 }
 
-const DEFAULT_DELAY_MS = 1200;
+const DEFAULT_DELAY_MS = 0;
 const DEFAULT_MAX_RETRIES = 3;
+const MAX_AUTOMATIC_RETRY_WAIT_MS = 10_000;
+
+function validateEffectiveAo3Url(effectiveUrl: string, workId: string): void {
+  try {
+    const parsed = new URL(effectiveUrl);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password ||
+      !isAo3Host(effectiveUrl) ||
+      parseAo3WorkId(effectiveUrl) !== workId
+    ) {
+      throw new Error();
+    }
+  } catch {
+    throw new Error("The AO3 URL does not match the requested work.");
+  }
+}
+
+function retryWaitMs(at: string): number | null {
+  if (!/^\d{1,256}$/.test(at)) return null;
+  const remaining = BigInt(at) - BigInt(Math.floor(Date.now()));
+  if (remaining <= BigInt(0)) return 0;
+  if (remaining > BigInt(Number.MAX_SAFE_INTEGER)) return Number.POSITIVE_INFINITY;
+  return Number(remaining);
+}
+
+class ImportWaitBudgetError extends Error {
+  constructor(message: string, readonly retryAfter?: { chapterId: string; at: string }) {
+    super(message);
+  }
+}
+
+interface RetryWaitBudget {
+  waitedMs: number;
+}
 
 function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) {
@@ -68,8 +119,7 @@ function isAbortError(error: unknown): boolean {
 }
 
 export function isRetryableImportError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  return /429|503|504|rate.?limit|too many requests|took too long|temporar|try again|econnaborted/i.test(message);
+  return error instanceof ProxyFetchError && error.kind !== "permanent";
 }
 
 function backoffMs(attempt: number): number {
@@ -99,7 +149,13 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function fetchWithRetry(url: string, fetchHtml: HtmlFetcher, options: WorkImportOptions): Promise<string> {
+async function fetchWithRetry(
+  url: string,
+  fetchHtml: HtmlFetcher,
+  options: WorkImportOptions,
+  chapterId: string,
+  waitBudget: RetryWaitBudget,
+): Promise<HtmlFetchResult> {
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   let lastError: unknown = null;
 
@@ -112,8 +168,34 @@ async function fetchWithRetry(url: string, fetchHtml: HtmlFetcher, options: Work
       if (isAbortError(error)) throw error;
       const retryable = isRetryableImportError(error);
       const hasAttemptsLeft = attempt < maxRetries;
-      if (!retryable || !hasAttemptsLeft) throw error;
-      await abortableDelay(backoffMs(attempt), options.signal);
+      if (!retryable) throw error;
+
+      const retryAfterAt = error instanceof ProxyFetchError ? error.retryAfterAt : undefined;
+      const deadline = retryAfterAt ? { chapterId, at: retryAfterAt } : undefined;
+      if (deadline) options.onRetryDeadline?.(chapterId, deadline.at);
+      if (!hasAttemptsLeft) {
+        if (deadline) {
+          throw new ImportWaitBudgetError(
+            "The source asked us to wait before retrying. Resume this import after the displayed retry time.",
+            deadline,
+          );
+        }
+        throw error;
+      }
+
+      const retryDelay = deadline
+        ? retryWaitMs(deadline.at) ?? Number.POSITIVE_INFINITY
+        : error instanceof ProxyFetchError && error.retryAfterMs !== null
+          ? error.retryAfterMs
+          : backoffMs(attempt);
+      if (!Number.isFinite(retryDelay) || retryDelay > MAX_AUTOMATIC_RETRY_WAIT_MS - waitBudget.waitedMs) {
+        throw new ImportWaitBudgetError(
+          "The source asked us to wait longer than this import can stay active. The remaining chapters are saved for Resume Import.",
+          deadline,
+        );
+      }
+      await abortableDelay(retryDelay, options.signal);
+      waitBudget.waitedMs += retryDelay;
     }
   }
 
@@ -151,8 +233,10 @@ export async function fetchAo3WorkManifest(workUrl: string, fetchHtml: HtmlFetch
   const workId = parseAo3WorkId(canonical) ?? "";
   throwIfAborted(signal);
 
-  const html = await fetchHtml(canonical);
+  const result = await fetchHtml(canonical);
   throwIfAborted(signal);
+  if (typeof result !== "string") validateEffectiveAo3Url(result.effectiveUrl, workId);
+  const html = typeof result === "string" ? result : result.content;
 
   const gate = detectAo3AccessGate(html);
   if (gate) throw describeGateError(gate, canonical);
@@ -161,22 +245,30 @@ export async function fetchAo3WorkManifest(workUrl: string, fetchHtml: HtmlFetch
   if (manifest && manifest.chapters.length > 0) return manifest;
 
   // Single-chapter work (or index not recognized): one entry if content exists.
-  const single = parseAo3Chapter(html);
+  if (extractAo3ChapterSections(html, workId).length > 1) {
+    throw new Error("AO3 returned several chapters without a usable chapter list. Open a chapter URL or use Manual Entry.");
+  }
+  const single = parseAo3Chapter(html, workId);
   const meta = parseAo3Metadata(html);
   if (single) {
+    const chapterTitle = single.title !== "Unknown Chapter"
+      ? single.title
+      : meta?.title || "AO3 Work " + workId;
     const chapterIdMatch = canonical.match(/\/chapters\/(\d+)/i);
     return {
       metadata: {
         title: meta?.title || `AO3 Work ${workId}`,
         author: meta?.author || "Unknown Author",
+        ...(meta ? { authors: meta.authors } : {}),
+        ...(meta?.language ? { language: meta.language } : {}),
         workId,
         sourceUrl: canonical,
       },
       chapters: [
         {
-          id: chapterIdMatch ? chapterIdMatch[1] : `work-${workId}`,
+          id: single.chapterId ?? (chapterIdMatch ? chapterIdMatch[1] : `work-${workId}`),
           url: canonical,
-          title: single.title,
+          title: chapterTitle,
           order: 1,
         },
       ],
@@ -202,11 +294,14 @@ export async function importAo3WorkChapters(
   fetchHtml: HtmlFetcher,
   options: WorkImportOptions = {},
 ): Promise<WorkImportOutcome> {
+  const workId = manifest.metadata.workId ?? parseAo3WorkId(manifest.metadata.sourceUrl);
+  if (!workId) throw new Error("The AO3 manifest is missing a verifiable work ID.");
   const existing = toExistingSet(options.existingUrls);
   const delayMs = options.delayMs ?? DEFAULT_DELAY_MS;
   const imported: ImportedWorkChapter[] = [];
   const failed: FailedChapter[] = [];
   const seenInRun = new Set<string>(existing);
+  const retryWaitBudget: RetryWaitBudget = { waitedMs: 0 };
 
   // Fast path: if the manifest page itself was a full-work response already
   // fetched by the caller it can pass bodies via fetchHtml returning the same
@@ -214,14 +309,14 @@ export async function importAo3WorkChapters(
 
   for (let index = 0; index < manifest.chapters.length; index++) {
     const ref = manifest.chapters[index];
-    if (options.signal?.aborted) {
-      return { imported, failed, cancelled: true };
-    }
-    if (seenInRun.has(ref.url)) {
+    if (options.signal?.aborted) return { imported, failed, cancelled: true, paused: false };
+    validateEffectiveAo3Url(ref.url, workId);
+
+    if (seenInRun.has(ref.url) || options.skippedChapterIds?.has(ref.id)) {
       options.onProgress?.({
         completed: imported.length,
         total: manifest.chapters.length,
-        currentTitle: `Skipped (already in binder): ${ref.title}`,
+        currentTitle: "Skipped for this run: " + ref.title,
         currentUrl: ref.url,
       });
       continue;
@@ -234,37 +329,68 @@ export async function importAo3WorkChapters(
       currentUrl: ref.url,
     });
 
+    if (options.retryAfter?.chapterId === ref.id) {
+      const retryDelay = retryWaitMs(options.retryAfter.at);
+      if (retryDelay === null || retryDelay > MAX_AUTOMATIC_RETRY_WAIT_MS - retryWaitBudget.waitedMs) {
+        failed.push({
+          url: ref.url,
+          title: ref.title,
+          error: "The saved Retry-After time is still pending or could not be verified. Resume Import after it passes.",
+        });
+        return { imported, failed, cancelled: false, paused: true, retryAfter: options.retryAfter };
+      }
+      if (retryDelay > 0) {
+        try {
+          await abortableDelay(retryDelay, options.signal);
+          retryWaitBudget.waitedMs += retryDelay;
+        } catch (error) {
+          if (isAbortError(error)) return { imported, failed, cancelled: true, paused: false };
+          throw error;
+        }
+      }
+    }
+
     try {
-      const html = await fetchWithRetry(ref.url, fetchHtml, options);
+      const fetched = await fetchWithRetry(ref.url, fetchHtml, options, ref.id, retryWaitBudget);
       throwIfAborted(options.signal);
+      const html = typeof fetched === "string" ? fetched : fetched.content;
+      const effectiveUrl = typeof fetched === "string" ? ref.url : fetched.effectiveUrl;
+      validateEffectiveAo3Url(effectiveUrl, workId);
 
       const gate = detectAo3AccessGate(html);
       if (gate) throw describeGateError(gate, ref.url);
 
-      // If a chapter URL unexpectedly returns a full-work document, prefer
-      // the matching section only when it lines up with the manifest.
-      let content: string | null = null;
-      let title = ref.title;
-      const bodies = splitAo3FullWorkChapters(html);
-      if (bodies && bodies.length === manifest.chapters.length) {
-        const titles = parseAo3FullWorkChapterTitles(html);
-        content = bodies[index] ?? null;
-        if (titles[index]) title = titles[index];
-      } else {
-        const parsed = parseAo3Chapter(html);
-        if (parsed) {
-          content = parsed.content;
-          if (parsed.title && parsed.title !== "Unknown Chapter") title = parsed.title;
-        }
+      const sections = extractAo3ChapterSections(html, workId);
+      const identifiedSections = sections.filter((section) => section.chapterId !== null);
+      const matchingSections = identifiedSections.filter((section) => section.chapterId === ref.id);
+      let section = matchingSections.length === 1 ? matchingSections[0] : undefined;
+      if (!section && identifiedSections.length === 0 && sections.length === 1) {
+        const responseChapterId = effectiveUrl.match(/\/chapters\/(\d+)(?:[/?#]|$)/i)?.[1];
+        if (responseChapterId === ref.id || manifest.chapters.length === 1) section = sections[0];
+      }
+      if (!section) {
+        throw new Error(
+          "The AO3 response did not contain a verifiable match for chapter " + ref.id +
+            ". Resume the import to retry this chapter.",
+        );
       }
 
+      const content = section.content;
+      const title = section.title && section.title !== "Unknown Chapter" ? section.title : ref.title;
       if (!content) {
-        throw new Error(`No readable chapter text was found at ${ref.url}. The chapter may be restricted; use Manual Entry for it.`);
+        throw new Error("No readable chapter text was found. The chapter may be restricted; use Manual Entry for it.");
       }
 
-      imported.push({ title, content, sourceUrl: ref.url });
+      const chapter: ImportedWorkChapter = {
+        chapterId: ref.id,
+        title,
+        content,
+        sourceUrl: effectiveUrl,
+        ...(manifest.metadata.language ? { language: manifest.metadata.language } : {}),
+      };
+      imported.push(chapter);
       seenInRun.add(ref.url);
-      options.onChapter?.({ title, content, sourceUrl: ref.url });
+      options.onChapter?.(chapter);
       options.onProgress?.({
         completed: imported.length,
         total: manifest.chapters.length,
@@ -273,21 +399,30 @@ export async function importAo3WorkChapters(
       });
     } catch (error) {
       if (isAbortError(error) || options.signal?.aborted) {
-        return { imported, failed, cancelled: true };
+        return { imported, failed, cancelled: true, paused: false };
       }
       const message = error instanceof Error ? error.message : "Unknown error";
       failed.push({ url: ref.url, title: ref.title, error: message });
+      if (error instanceof ImportWaitBudgetError) {
+        return {
+          imported,
+          failed,
+          cancelled: false,
+          paused: true,
+          ...(error.retryAfter ? { retryAfter: error.retryAfter } : {}),
+        };
+      }
     }
 
     if (index < manifest.chapters.length - 1) {
       try {
         await abortableDelay(delayMs, options.signal);
       } catch (error) {
-        if (isAbortError(error)) return { imported, failed, cancelled: true };
+        if (isAbortError(error)) return { imported, failed, cancelled: true, paused: false };
         throw error;
       }
     }
   }
+  return { imported, failed, cancelled: options.signal?.aborted ?? false, paused: false };
 
-  return { imported, failed, cancelled: options.signal?.aborted ?? false };
 }

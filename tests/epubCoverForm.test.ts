@@ -4,8 +4,11 @@ import * as React from "react";
 import { act, createElement } from "react";
 import { JSDOM } from "jsdom";
 import JSZip from "jszip";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { EpubCoverForm } from "../client/src/components/reading/EpubCoverForm";
 import { openEpubArchive } from "../client/src/lib/epubArchive";
+import { createEpubBlob } from "../client/src/lib/exporters/epub";
 import { repackageEpubWithResources } from "../client/src/lib/epubMetadataArchive";
 import type { CoverExportReply, CoverExportRequest } from "../client/src/lib/epubCoverWorkerProtocol";
 import type { ArchiveReply, ArchiveRequest } from "../client/src/lib/epubWorkerProtocol";
@@ -105,6 +108,27 @@ async function fixtureCoverPng() {
   return cover.async("uint8array");
 }
 
+async function createSpineNavBook(ambiguous: boolean) {
+  const archive = await JSZip.loadAsync(await createEpub3InspectorFixture());
+  const packagePath = "OPS/Book Files/package.opf";
+  const navPath = "OPS/Navigation/nav.xhtml";
+  const xhtml = (body: string) => `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Cover</title></head><body>${body}</body></html>`;
+  const cover = '<section epub:type="cover"><img src="../Images/cover.png" alt="Original cover"/></section>';
+  archive.file("OPS/Text/cover.xhtml", xhtml(cover));
+  if (ambiguous) archive.file("OPS/Text/other-cover.xhtml", xhtml(cover));
+  archive.file(navPath, xhtml('<nav epub:type="toc"><ol><li><a href="../Text/chapter-one.xhtml">Chapter</a></li></ol></nav><nav epub:type="landmarks"><ol><li><a epub:type="cover" href="../Text/cover.xhtml">Cover</a></li></ol></nav>'));
+  const opf = (await archive.file(packagePath)!.async("string"))
+    .replace("</manifest>", '<item id="cover-page" href="../Text/cover.xhtml" media-type="application/xhtml+xml"/>' +
+      (ambiguous ? '<item id="other-cover" href="../Text/other-cover.xhtml" media-type="application/xhtml+xml"/>' : "") + "</manifest>")
+    .replace("<spine>", '<spine><itemref idref="nav"/><itemref idref="cover-page"/>' +
+      (ambiguous ? '<itemref idref="other-cover"/>' : ""));
+  archive.file(packagePath, opf);
+  archive.file("mimetype", "application/epub+zip", { compression: "STORE" });
+  return new File([await archive.generateAsync({ type: "uint8array", compression: "DEFLATE" })], "Spine nav.epub", {
+    type: "application/epub+zip",
+  });
+}
+
 interface HarnessOptions {
   initialImage?: File;
   createImageBitmap?: (blob: Blob) => Promise<ImageBitmap>;
@@ -138,13 +162,16 @@ async function mountForm(options: HarnessOptions = {}) {
 
   const createdUrls: string[] = [];
   const revokedUrls: string[] = [];
+  const blobs = new Map<string, Blob>();
+  const downloads: Array<{ filename: string; blob: Blob }> = [];
   const previousCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
   const previousRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
   Object.defineProperty(URL, "createObjectURL", {
     configurable: true,
-    value: () => {
+    value: (blob: Blob) => {
       const url = `blob:epub-form-${createdUrls.length + 1}`;
       createdUrls.push(url);
+      blobs.set(url, blob);
       return url;
     },
   });
@@ -158,6 +185,14 @@ async function mountForm(options: HarnessOptions = {}) {
   Object.defineProperty(document, "createElement", {
     configurable: true,
     value: (tag: string) => {
+      if (tag.toLowerCase() === "a") {
+        const anchor = originalCreateElement("a");
+        anchor.click = () => {
+          const blob = blobs.get(anchor.href);
+          if (blob && anchor.download) downloads.push({ filename: anchor.download, blob });
+        };
+        return anchor;
+      }
       if (tag.toLowerCase() !== "canvas") return originalCreateElement(tag);
       let width = 0;
       let height = 0;
@@ -220,7 +255,7 @@ async function mountForm(options: HarnessOptions = {}) {
     dom.window.close();
   };
 
-  return { container, createdUrls, revokedUrls, selectFile, click, flush, waitFor, unmount };
+  return { container, createdUrls, revokedUrls, downloads, selectFile, click, flush, waitFor, unmount };
 }
 
 function delayFileRead(file: File) {
@@ -389,3 +424,127 @@ test("unmount aborts a pending review and releases preview object URLs", async (
   await delayedReviewRead.release();
   await new Promise((resolve) => setTimeout(resolve, 10));
 });
+
+test("both cover form entry points update a simple landmark target and preserve genuinely ambiguous pages", async () => {
+  const image = new File([await fixtureCoverPng()], "approved.png", { type: "image/png" });
+  for (const studio of [false, true]) {
+    for (const ambiguous of [false, true]) {
+      LocalArchiveWorker.instances = [];
+      const book = await createSpineNavBook(ambiguous);
+      const original = await JSZip.loadAsync(await book.arrayBuffer());
+      const harness = await mountForm(studio ? { initialImage: image } : {});
+      const review = () => Array.from(harness.container.querySelectorAll("button"))
+        .find((button) => button.textContent === "Review cover change");
+      try {
+        await harness.selectFile("cover-epub-file", book);
+        await harness.waitFor(() => harness.container.textContent?.includes("Spine nav.epub") === true, "the EPUB to open");
+        if (!studio) {
+          await harness.selectFile("cover-image-file", image);
+          await harness.waitFor(() => harness.container.querySelector("#cover-format") !== null, "cover adjustment controls");
+          await act(async () => {
+            const format = harness.container.querySelector<HTMLSelectElement>("#cover-format")!;
+            format.value = "image/png";
+            format.dispatchEvent(new window.Event("change", { bubbles: true }));
+          });
+        }
+        await harness.waitFor(() => review() !== undefined, "the cover review button");
+        const libraryOnly = harness.container.querySelector<HTMLInputElement>('fieldset[aria-label="Review options"] input');
+        assert.equal(Boolean(libraryOnly), ambiguous);
+        if (libraryOnly) {
+          assert.equal(review()?.disabled, true);
+          await act(async () => libraryOnly.click());
+        }
+        await harness.waitFor(() => review()?.disabled === false, "the cover preview to be encoded");
+        await harness.click("Review cover change");
+        await harness.waitFor(() => harness.container.textContent?.includes("Generate updated EPUB") === true, "mutation review");
+        await harness.click("Generate updated EPUB");
+        await harness.waitFor(() => harness.container.textContent?.includes("Download updated EPUB") === true, "verified cover export");
+        const exported = LocalArchiveWorker.instances.find((worker) => worker.exported)?.exported;
+        assert.ok(exported);
+        const output = await JSZip.loadAsync(await exported.arrayBuffer());
+        const paths = ["OPS/Navigation/nav.xhtml", "OPS/Text/chapter-one.xhtml", "OPS/Text/chapter-two.xhtml"];
+        if (ambiguous) paths.push("OPS/Text/cover.xhtml", "OPS/Text/other-cover.xhtml");
+        for (const path of paths) {
+          assert.deepEqual(await output.file(path)!.async("uint8array"), await original.file(path)!.async("uint8array"), path);
+        }
+        if (!ambiguous) {
+          assert.match(await output.file("OPS/Text/cover.xhtml")!.async("string"), /src="[^"]*cover-edited\.png"/);
+        }
+        const packagePath = "OPS/Book Files/package.opf";
+        const spine = (xml: string) => Array.from(new DOMParser().parseFromString(xml, "application/xml").getElementsByTagName("itemref"),
+          (item) => item.getAttribute("idref"));
+        assert.deepEqual(spine(await output.file(packagePath)!.async("string")), spine(await original.file(packagePath)!.async("string")));
+      } finally {
+        await harness.unmount();
+      }
+    }
+  }
+});
+
+for (const studio of [false, true]) {
+  const tool = studio ? "cover-studio" : "epub-cover-changer";
+  test(`${tool} keeps the Binder nav and refuses a legacy EPUB 3 with no nav`, async () => {
+    const image = new File([await fixtureCoverPng()], "replacement.png", { type: "image/png" });
+    const harness = await mountForm(studio ? { initialImage: image } : {});
+    try {
+      const packagePath = "OEBPS/content.opf";
+      const navPath = "OEBPS/nav.xhtml";
+      const original = await createEpubBlob(
+        [{ id: "one", title: "First chapter", content: "<p>Distinctive binder text.</p>", wordCount: 3 }],
+        { title: "Navigation regression", author: "Fixture Author" },
+      );
+      const fixture = await JSZip.loadAsync(await original.arrayBuffer());
+      const packageXml = await fixture.file(packagePath)!.async("string");
+      const navXml = await fixture.file(navPath)!.async("string");
+      fixture.file(packagePath, packageXml.replace('properties="nav"', 'properties="nav svg"'));
+      fixture.file(navPath, navXml.replace("</body>", '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><title>Decoration</title><circle cx="5" cy="5" r="4"/></svg></body>'));
+      const input = await fixture.generateAsync({ type: "uint8array" });
+      await harness.selectFile("cover-epub-file", new File([input], "binder.epub", { type: "application/epub+zip" }));
+      await harness.waitFor(() => harness.container.textContent?.includes("binder.epub") === true, "Binder EPUB inspection");
+      if (!studio) {
+        await harness.selectFile("cover-image-file", image);
+        await harness.waitFor(() => harness.container.querySelector("#cover-format") !== null, "cover adjustment controls");
+        await act(async () => {
+          const format = harness.container.querySelector<HTMLSelectElement>("#cover-format")!;
+          format.value = "image/png";
+          format.dispatchEvent(new window.Event("change", { bubbles: true }));
+        });
+      }
+      await harness.waitFor(() => Array.from(harness.container.querySelectorAll("button"))
+        .some((button) => button.textContent === "Review cover change" && !button.disabled), "cover preview");
+      await harness.click("Review cover change");
+      await harness.waitFor(() => harness.container.textContent?.includes("Generate updated EPUB") === true, "cover review");
+      await harness.click("Generate updated EPUB");
+      await harness.waitFor(() => harness.container.textContent?.includes("Download updated EPUB") === true, "cover export");
+      await harness.click("Download updated EPUB");
+      assert.equal(harness.downloads.length, 1);
+      const bytes = await harness.downloads[0].blob.arrayBuffer();
+      const output = await JSZip.loadAsync(bytes);
+      const document = new DOMParser().parseFromString(await output.file(packagePath)!.async("string"), "application/xml");
+      const items = Array.from(document.getElementsByTagNameNS("http://www.idpf.org/2007/opf", "item"));
+      const navItems = items.filter((item) => item.getAttribute("properties")?.split(/\s+/).includes("nav"));
+      assert.deepEqual(navItems.map((item) => [item.id, item.getAttribute("href"), item.getAttribute("properties")]),
+        [["nav", "nav.xhtml", "nav svg"]]);
+      for (const path of [navPath, "OEBPS/chapter_1.xhtml", "OEBPS/toc.ncx"]) {
+        assert.deepEqual(await output.file(path)!.async("uint8array"), await fixture.file(path)!.async("uint8array"));
+      }
+      const evidenceDirectory = process.env.FANFICBINDER_COVER_EVIDENCE;
+      if (evidenceDirectory) {
+        await mkdir(evidenceDirectory, { recursive: true });
+        await writeFile(join(evidenceDirectory, `${tool}-binder.epub`), new Uint8Array(bytes), { flag: "wx" });
+      }
+
+      fixture.file(packagePath, packageXml.replace(/\s*<item id="nav"[^>]*\/>/, ""));
+      fixture.remove(navPath);
+      const legacy = await fixture.generateAsync({ type: "uint8array" });
+      await harness.selectFile("cover-epub-file", new File([legacy], "legacy.epub", { type: "application/epub+zip" }));
+      const status = () => harness.container.textContent ?? "";
+      await harness.waitFor(() => status().includes("EPUB cover inspection complete."), "legacy EPUB inspection");
+      assert.match(status(), /EPUB 3 package must declare exactly one existing XHTML navigation document/);
+      assert.doesNotMatch(status(), /Review cover change|Download updated EPUB/);
+      assert.equal(harness.downloads.length, 1);
+    } finally {
+      await harness.unmount();
+    }
+  });
+}

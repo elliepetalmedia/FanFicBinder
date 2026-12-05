@@ -44,7 +44,7 @@ export default function WebFictionToEpubGuide() {
 
       <PublicSection title="When sequence fetching helps">
         <p>
-          Sequence fetching is useful when supported sites expose a clear next-chapter link. It works best for sources with normal chapter navigation, such as AO3 and RoyalRoad pages that are readable in a browser.
+          Sequence fetching is useful when supported sites expose a clear next-chapter link. AO3 has a dedicated whole-work importer. Royal Road chapters use Manual Entry.
         </p>
         <p>
           If a site rate-limits, blocks the proxy, or returns no readable content, stop the sequence and switch to manual entry. That keeps the binder predictable instead of relying on fragile workarounds.

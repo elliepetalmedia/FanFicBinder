@@ -1,4 +1,5 @@
 import { EPUB_CONTENT_LIMITS, inspectSafeRasterHeader, type SafeRasterHeader } from "./epubContent";
+import { PngColorProfileError, preflightPngColorProfile } from "./pngColorProfile";
 
 export type CoverImageFormat = "image/jpeg" | "image/png";
 export type CoverAspect = "original" | "2:3" | "existing";
@@ -100,7 +101,7 @@ export const COVER_IMAGE_LIMITS = Object.freeze({
   maxProcessingMs: EPUB_CONTENT_LIMITS.coverDecodeMs,
   maxOutputDimension: 4_096,
   maxOutputPixels: 4_000_000,
-  maxPngColorProfileBytes: 1024 * 1024,
+  maxPngColorProfileBytes: EPUB_CONTENT_LIMITS.maxPngColorProfileBytes,
 });
 
 const RESOLUTION_LONG_EDGE: Record<CoverResolution, number> = {
@@ -108,7 +109,6 @@ const RESOLUTION_LONG_EDGE: Record<CoverResolution, number> = {
   standard: 1_800,
   high: 2_400,
 };
-const PROFILE_DECOMPRESSION_CHUNK_BYTES = 4 * 1024;
 
 function abortIfNeeded(signal?: AbortSignal): void {
   if (signal?.aborted) throw new CoverImageError("cancelled");
@@ -133,85 +133,16 @@ function safeHeader(bytes: Uint8Array): Omit<SafeRasterHeader, "format"> & { for
 }
 
 async function validatePngColorProfiles(bytes: Uint8Array, signal?: AbortSignal): Promise<void> {
-  let offset = 8;
-  while (offset + 12 <= bytes.byteLength) {
-    const length = new DataView(bytes.buffer, bytes.byteOffset + offset, 4).getUint32(0, false);
-    const type = String.fromCharCode(bytes[offset + 4], bytes[offset + 5], bytes[offset + 6], bytes[offset + 7]);
-    const start = offset + 8;
-    const end = start + length;
-    if (type === "iCCP") {
-      let nameEnd = start;
-      while (nameEnd < end && bytes[nameEnd] !== 0 && nameEnd - start <= 79) nameEnd += 1;
-      if (nameEnd >= end || nameEnd - start > 79 || bytes[nameEnd + 1] !== 0 || nameEnd + 2 >= end) {
-        throw new CoverImageError("invalid-image");
-      }
-      if (typeof DecompressionStream === "undefined") throw new CoverImageError("color-profile-unsupported");
-      const compressed = bytes.subarray(nameEnd + 2, end);
-      let decompressor: DecompressionStream;
-      try {
-        decompressor = new DecompressionStream("deflate");
-      } catch {
-        throw new CoverImageError("color-profile-unsupported");
-      }
-      let stream: ReadableStream<Uint8Array>;
-      try {
-        let compressedOffset = 0;
-        const compressedStream = new ReadableStream<Uint8Array>({
-          pull(controller) {
-            if (signal?.aborted) {
-              controller.error(new CoverImageError("cancelled"));
-              return;
-            }
-            if (compressedOffset >= compressed.byteLength) {
-              controller.close();
-              return;
-            }
-            const end = Math.min(compressedOffset + PROFILE_DECOMPRESSION_CHUNK_BYTES, compressed.byteLength);
-            controller.enqueue(compressed.subarray(compressedOffset, end));
-            compressedOffset = end;
-          },
-        });
-        stream = compressedStream.pipeThrough(decompressor);
-      } catch {
-        throw new CoverImageError("invalid-image");
-      }
-      const reader = stream.getReader();
-      const cancel = () => { void reader.cancel().catch(() => {}); };
-      signal?.addEventListener("abort", cancel, { once: true });
-      let total = 0;
-      let declaredSize: number | undefined;
-      const prefix = new Uint8Array(4);
-      try {
-        while (true) {
-          abortIfNeeded(signal);
-          const { done, value } = await reader.read();
-          if (done) break;
-          const available = Math.min(value.byteLength, 4 - total);
-          if (available > 0) prefix.set(value.subarray(0, available), total);
-          total += value.byteLength;
-          if (total > COVER_IMAGE_LIMITS.maxPngColorProfileBytes) {
-            throw new CoverImageError("image-limit");
-          }
-          if (declaredSize === undefined && total >= 4) {
-            declaredSize = new DataView(prefix.buffer).getUint32(0, false);
-            if (declaredSize < 128) throw new CoverImageError("invalid-image");
-            if (declaredSize > COVER_IMAGE_LIMITS.maxPngColorProfileBytes) throw new CoverImageError("image-limit");
-          }
-          if (declaredSize !== undefined && total > declaredSize) throw new CoverImageError("invalid-image");
-        }
-      } catch (error) {
-        cancel();
-        if (error instanceof CoverImageError) throw error;
-        if (signal?.aborted) throw new CoverImageError("cancelled");
-        throw new CoverImageError("invalid-image");
-      } finally {
-        signal?.removeEventListener("abort", cancel);
-        reader.releaseLock();
-      }
-      if (declaredSize === undefined || total !== declaredSize) throw new CoverImageError("invalid-image");
+  try {
+    await preflightPngColorProfile(bytes, COVER_IMAGE_LIMITS.maxPngColorProfileBytes, signal);
+  } catch (error) {
+    if (!(error instanceof PngColorProfileError)) throw new CoverImageError("invalid-image");
+    switch (error.code) {
+      case "unsupported": throw new CoverImageError("color-profile-unsupported");
+      case "image-limit": throw new CoverImageError("image-limit");
+      case "cancelled": throw new CoverImageError("cancelled");
+      case "invalid-image": throw new CoverImageError("invalid-image");
     }
-    offset = end + 4;
-    if (type === "IEND") break;
   }
 }
 

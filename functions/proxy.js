@@ -30,14 +30,24 @@ export function createHandler(fetcher = fetchReadableContent) {
     }
 
     try {
-      const content = await fetcher(url);
-      return new Response(content, {
+      const fetched = await fetcher(url);
+      const result = typeof fetched === "string" ? { content: fetched, effectiveUrl: url } : fetched;
+      return new Response(result.content, {
         status: 200,
-        headers: { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+        headers: {
+          ...SECURITY_HEADERS,
+          "Content-Type": "text/plain; charset=utf-8",
+          "X-Source-Url": result.effectiveUrl,
+        },
       });
     } catch (error) {
       const response = proxyErrorResponse(error);
-      return Response.json({ error: response.message }, { status: response.status, headers: SECURITY_HEADERS });
+      const headers = { ...SECURITY_HEADERS };
+      if (response.retryAfter) headers["Retry-After"] = response.retryAfter;
+      return Response.json(
+        { error: response.message, kind: response.kind },
+        { status: response.status, headers },
+      );
     }
   };
 }

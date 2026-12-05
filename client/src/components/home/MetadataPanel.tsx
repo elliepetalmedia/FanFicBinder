@@ -1,5 +1,6 @@
 import { Image as ImageIcon, X } from "lucide-react";
 import type { ChangeEvent } from "react";
+import { normalizeLanguageTag } from "@/lib/chapter";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -8,10 +9,12 @@ import { Label } from "@/components/ui/label";
 interface MetadataPanelProps {
   bookTitle: string;
   authorName: string;
+  language: string;
   coverPreview: string | null;
   isCoverProcessing: boolean;
   onBookTitleChange: (value: string) => void;
   onAuthorNameChange: (value: string) => void;
+  onLanguageChange: (value: string) => void;
   onCoverUpload: (event: ChangeEvent<HTMLInputElement>) => void;
   onRemoveCover: () => void;
 }
@@ -19,10 +22,12 @@ interface MetadataPanelProps {
 export function MetadataPanel({
   bookTitle,
   authorName,
+  language,
   coverPreview,
   isCoverProcessing,
   onBookTitleChange,
   onAuthorNameChange,
+  onLanguageChange,
   onCoverUpload,
   onRemoveCover,
 }: MetadataPanelProps) {
@@ -51,40 +56,49 @@ export function MetadataPanel({
           />
         </div>
 
+        <div className="space-y-2">
+          <Label htmlFor="book-language">Book language</Label>
+          <Input
+            id="book-language"
+            value={language}
+            onChange={(event) => onLanguageChange(event.target.value)}
+            placeholder="Automatic"
+            maxLength={64}
+            aria-invalid={Boolean(language.trim()) && !normalizeLanguageTag(language)}
+            aria-describedby="book-language-help"
+          />
+          <p id="book-language-help" className="text-xs text-muted-foreground">
+            {language.trim() && !normalizeLanguageTag(language)
+              ? "Enter a language tag such as en, fr, or zh-Hant."
+              : "Optional language tag. Automatic uses the first known chapter language, or English if unknown."}
+          </p>
+        </div>
         <div className="space-y-2 pt-2">
-          <Label>Cover Image</Label>
+          <p className="text-sm font-medium leading-none">Cover Image</p>
           {coverPreview ? (
-            <div className="relative aspect-[2/3] w-32 mx-auto group rounded-lg overflow-hidden border border-border shadow-sm">
+            <div className="flex w-32 flex-col gap-2 mx-auto">
               <img
                 src={coverPreview}
                 alt="Book Cover"
-                className="w-full h-full object-cover"
+                className="aspect-[2/3] w-full rounded-lg border border-border object-cover shadow-sm"
               />
-              <div className="absolute inset-0 bg-black/50 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                <Button
-                  variant="destructive"
-                  size="icon"
-                  onClick={onRemoveCover}
-                  className="h-8 w-8"
-                  aria-label="Remove cover image"
-                >
-                  <X className="w-4 h-4" />
-                </Button>
-              </div>
+              <Button type="button" variant="destructive" size="sm" onClick={onRemoveCover} aria-label="Remove cover image">
+                <X aria-hidden="true" /> Remove cover
+              </Button>
             </div>
           ) : (
-            <div className="border-2 border-dashed border-border rounded-lg p-6 text-center hover:bg-accent/5 transition-colors cursor-pointer relative">
+            <div className="relative">
               <input
+                id="cover-image"
                 type="file"
                 accept="image/jpeg,image/png"
                 onChange={onCoverUpload}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                aria-label="Upload cover image"
+                className="peer sr-only"
               />
-              <div className="flex flex-col items-center gap-2 text-muted-foreground pointer-events-none">
-                <ImageIcon className="w-8 h-8 opacity-50" />
-                <span className="text-xs">Upload JPEG or PNG cover</span>
-              </div>
+              <Label htmlFor="cover-image" className="flex min-h-28 cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border p-6 text-center text-muted-foreground transition-colors hover:bg-accent/5 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary">
+                <ImageIcon className="h-8 w-8 opacity-70" aria-hidden="true" />
+                <span className="text-sm">Upload JPEG or PNG cover</span>
+              </Label>
             </div>
           )}
           {isCoverProcessing && <p role="status" className="text-center text-xs text-muted-foreground">Checking cover image…</p>}

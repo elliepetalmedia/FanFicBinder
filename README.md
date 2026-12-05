@@ -42,9 +42,12 @@ development dependency.
 - Run a clean dependency install with `npm ci`.
 - Run `npm run verify` for type checking, the production build, all targeted
   tests, and the standalone tests. The build must precede the artifact checks.
-- Run `npm run test:targeted` after a fresh build for the original targeted
-  suite. Use `npm run test:standalone` for the archive, image, exporter, and
-  mutation tests without rebuilding.
+- Netlify's checked-in build command runs this same verification and publishes
+  `dist/public` only after it passes. The build also produces the optional
+  Express entry at `dist/index.js`.
+- Run `npm run test:targeted` after a fresh build for the targeted suite and
+  the loopback Express artifact and routing check. Use `npm run test:standalone`
+  for the component, import, persistence, archive, and image tests without rebuilding.
 
 ### EPUB conformance
 
@@ -62,6 +65,34 @@ This command generates synthetic EPUB fixtures in a temporary directory, runs
 the official validator against every fixture, and returns failure if fixture
 generation or any validation fails. Run both `npm run verify` and the
 EPUBCheck profile for release validation.
+
+## Local binder drafts
+
+Autosave stores one draft per browser profile and origin. The first save after
+opening a draft upgrades its storage record. Each save and Clear All checks the
+current revision in the same IndexedDB transaction. Clear All leaves a revision
+marker so a tab with an older draft cannot recreate it through autosave.
+
+On a conflict, the current tab keeps its edits in memory and pauses autosave.
+Retry Autosave checks storage again. Use Save This Tab’s Binder to explicitly
+replace a different saved draft, or Reload Saved Binder to choose the saved
+version. Export EPUB or Reader Mode HTML first if you want a reading copy of the
+open binder. If this app encounters a newer storage format, use a version that
+supports it before trying to change the saved draft.
+
+The app waits for a pending save on in-app link navigation and warns before
+unloading with unsaved edits where the browser allows it. Check the save
+status before reloading. Abrupt shutdown and unsupported browser history
+traversals can interrupt pending writes. This storage upgrade also prevents
+older app builds from opening the draft database, so review drafts before
+rolling back to an older build.
+
+For exports, an explicit book language tag sets the package language. Otherwise
+the first known chapter language in queue order sets it, with English as the
+fallback when no chapter language is available. Chapters with a known language
+carry their own language tags. Fixed binder analytics record a chapter added to
+the queue or an EPUB or Reader Mode HTML download request. Existing queue
+entries, restored chapters, and failed exports do not generate these events.
 
 ## Tools directory and adding a tool
 

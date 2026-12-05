@@ -21,6 +21,8 @@ export type EpubMetadataField =
 
 export interface EpubEditableMetadata {
   version: string;
+  /** The package's first title in document order, independent of the editor target. */
+  displayTitle: string;
   title: string;
   authors: string[];
   description: string;
@@ -492,7 +494,10 @@ function getTargets(document: Document, version: string): MetadataTargets {
     limitations.push("A subject entry is too large to edit safely.");
   }
   const series = readSeries(metadata, version);
-  if (version.startsWith("3.") && metas.filter((meta) => normalizeSpace(meta.getAttribute("property")) === "dcterms:modified").length > 1) {
+  const packageModified = metas.filter((meta) =>
+    normalizeSpace(meta.getAttribute("property")) === "dcterms:modified" && !meta.hasAttribute("refines"),
+  );
+  if (version.startsWith("3.") && packageModified.length > 1) {
     titleEditable = false;
     authorsEditable = false;
     descriptionEditable = false;
@@ -557,7 +562,8 @@ function metadataSnapshot(document: Document, version: string): EpubEditableMeta
   }
   return {
     version,
-    title: valueOf(targets.title).slice(0, MAX_DISPLAY_TEXT),
+    displayTitle: valueOf(targets.titles[0]).slice(0, MAX_DISPLAY_TEXT),
+    title: valueOf(targets.title ?? targets.titles[0]).slice(0, MAX_DISPLAY_TEXT),
     authors: creators.slice(0, MAX_DISPLAY_AUTHORS).map((creator) => valueOf(creator).slice(0, MAX_DISPLAY_TEXT)),
     description: textValue(description).slice(0, MAX_DISPLAY_TEXT),
     descriptionHasMarkup,
@@ -807,7 +813,9 @@ function updateSeries(metadata: Element, target: SeriesTarget | undefined, patch
 }
 
 function updateModified(document: Document, metadata: Element): void {
-  const modified = opfMetas(metadata).filter((meta) => normalizeSpace(meta.getAttribute("property")) === "dcterms:modified");
+  const modified = opfMetas(metadata).filter((meta) =>
+    normalizeSpace(meta.getAttribute("property")) === "dcterms:modified" && !meta.hasAttribute("refines"),
+  );
   if (modified.length > 1) throw new EpubMetadataError("Multiple package modification timestamps prevent safe editing.");
   const value = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
   if (modified[0]) setText(modified[0], value);
@@ -856,7 +864,7 @@ function validatePatch(document: Document, original: EpubEditableMetadata, patch
   }
   const targets = getTargets(document, original.version);
   const metadata = targets.metadata;
-  const nextTitle = normalized.title ?? valueOf(targets.title);
+  const nextTitle = normalized.title ?? valueOf(targets.title ?? targets.titles[0]);
   const currentLanguage = directElements(metadata, DC_NS, "language")[0];
   const nextLanguage = normalized.language ?? valueOf(currentLanguage);
   if (!nextTitle) throw new EpubMetadataError("A book title is required before metadata can be updated.");
@@ -1036,8 +1044,12 @@ export function assertUneditedEpubMetadataPreserved(
     maskSeriesMetadata(afterMutable.metadata, version);
   }
   if (version.startsWith("3.")) {
-    removeElements(opfMetas(beforeMutable.metadata).filter((meta) => normalizeSpace(meta.getAttribute("property")) === "dcterms:modified"));
-    removeElements(opfMetas(afterMutable.metadata).filter((meta) => normalizeSpace(meta.getAttribute("property")) === "dcterms:modified"));
+    removeElements(opfMetas(beforeMutable.metadata).filter((meta) =>
+      normalizeSpace(meta.getAttribute("property")) === "dcterms:modified" && !meta.hasAttribute("refines"),
+    ));
+    removeElements(opfMetas(afterMutable.metadata).filter((meta) =>
+      normalizeSpace(meta.getAttribute("property")) === "dcterms:modified" && !meta.hasAttribute("refines"),
+    ));
   }
 
   beforeMetadata.normalize();

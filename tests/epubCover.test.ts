@@ -30,6 +30,8 @@ interface FixtureOptions {
   interior?: string | null;
   layout?: "fixed" | "mixed-per-spine" | "spine-property";
   includeNav?: boolean;
+  includeNavInSpine?: boolean;
+  ambiguousCoverPage?: boolean;
   coverLandmark?: string;
 }
 
@@ -51,11 +53,16 @@ function packageXml(options: FixtureOptions): string {
   const coverPageItem = options.interior === null
     ? ""
     : '<opf:item id="cover-page" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>';
+  const secondCoverItem = options.ambiguousCoverPage
+    ? '<opf:item id="second-cover" href="Text/second-cover.xhtml" media-type="application/xhtml+xml"/>'
+    : "";
   const guide = !isV3 && options.interior !== null
     ? '<opf:guide><opf:reference type="cover" title="Cover" href="Text/cover.xhtml"/></opf:guide>'
     : "";
   const pageItemref = options.interior === null ? "" : '<opf:itemref id="coverref" idref="cover-page"' +
     (options.layout === "spine-property" ? ' properties="rendition:layout-pre-paginated"' : '') + '/>';
+  const navItemref = options.includeNavInSpine ? '<opf:itemref idref="nav"/>' : "";
+  const secondCoverItemref = options.ambiguousCoverPage ? '<opf:itemref idref="second-cover"/>' : "";
   return `<?xml version="1.0"?>
 <?fixture keep-processing-instruction?>
 <!-- Keep the package comment. -->
@@ -72,9 +79,10 @@ function packageXml(options: FixtureOptions): string {
     ${navItem}
     ${marker}
     ${coverPageItem}
+    ${secondCoverItem}
     <opf:item id="chapter" href="Text/chapter.xhtml" media-type="application/xhtml+xml"/>
   </opf:manifest>
-  <opf:spine>${pageItemref}<opf:itemref idref="chapter"/></opf:spine>
+  <opf:spine>${navItemref}${pageItemref}${secondCoverItemref}<opf:itemref idref="chapter"/></opf:spine>
   ${guide}
 </opf:package>`;
 }
@@ -96,6 +104,9 @@ function createReader(options: FixtureOptions = {}): EpubReader {
     `<html xmlns="${XHTML}"><head><title>Chapter</title></head><body><p>Chapter text.</p></body></html>`,
   ));
   if (options.interior !== null) entries.set("OPS/Text/cover.xhtml", encode(interiorXhtml(options.interior ?? undefined)));
+  if (options.ambiguousCoverPage) {
+    entries.set("OPS/Text/second-cover.xhtml", encode(interiorXhtml(`<div epub:type="cover"><img src="../Images/old.png" alt="Second cover"/></div>`)));
+  }
   if (options.includeNav !== false && (options.version ?? "3.0").startsWith("3")) {
     entries.set("OPS/nav.xhtml", encode(
       `<html xmlns="${XHTML}" xmlns:epub="${EPUB}"><head><title>Contents</title></head><body><nav epub:type="landmarks"><ol><li><a epub:type="cover" href="${options.coverLandmark ?? "Text/cover.xhtml"}">Cover</a></li></ol></nav></body></html>`,
@@ -234,4 +245,16 @@ test("an unresolved explicit cover landmark requires library-only confirmation",
     planEpubCoverMutation(source.reader, source.book, source.packageDocument, source.discovery, replacement, { interior: "update-simple" }),
     /embedded-cover-only|library-only/i,
   );
+});
+
+test("a spine-listed navigation document does not become another cover page", async () => {
+  const { discovery } = await openFixture({ includeNavInSpine: true });
+  assert.equal(discovery.interior.status, "simple");
+  assert.equal(discovery.interior.path, "OPS/Text/cover.xhtml");
+});
+
+test("keeps the ambiguity protection when two pages are identified as covers", async () => {
+  const { discovery } = await openFixture({ ambiguousCoverPage: true });
+  assert.equal(discovery.interior.status, "ambiguous");
+  assert.match(discovery.interior.reason ?? "", /more than one interior cover page/);
 });

@@ -41,10 +41,10 @@ export default function WebSerialToEpubGuide() {
 
       <PublicSection title="Automated sequence limit">
         <p>
-          One automated sequence run stops after 51 chapters. The tool's message says it stopped after 50 chapters, but the run actually adds a 51st chapter before stopping, so plan on 51 as the practical limit for a single run. This limit applies to sequence fetching only. It does not apply to AO3 whole-work import, which follows the work's chapter list instead.
+          One automated sequence run fetches up to 50 chapters. AO3 whole-work import follows the work's chapter list.
         </p>
         <p>
-          To continue past 51 chapters, start a new sequence run from the next chapter you have not yet added, or add the remaining chapters manually in reading order. Both paths append after the chapters already in the binder, so the order stays correct as long as you do not re-fetch chapters that are already there.
+          To continue past 50 chapters, start a new sequence from the first chapter you have yet to add, or add the remaining chapters manually in reading order. Both paths append to the queue.
         </p>
       </PublicSection>
 
@@ -56,7 +56,7 @@ export default function WebSerialToEpubGuide() {
           <li>Export a partial EPUB if you want to start reading now. You can keep the binder on the same device and browser and add later chapters, then export again.</li>
         </ol>
         <p>
-          For a source with its own whole-work import, use that path instead. The <Link href="/guides/ao3-to-epub/" className="text-primary hover:text-primary/80">AO3 to EPUB guide</Link> covers chapter preview and whole-work import, and the <Link href="/guides/royal-road-to-epub/" className="text-primary hover:text-primary/80">Royal Road to EPUB guide</Link> covers sequence-friendly Royal Road chapters.
+          For a source with its own whole-work import, use that path instead. The <Link href="/guides/ao3-to-epub/" className="text-primary hover:text-primary/80">AO3 to EPUB guide</Link> covers chapter preview and whole-work import, and the <Link href="/guides/royal-road-to-epub/" className="text-primary hover:text-primary/80">Royal Road to EPUB guide</Link> covers the Manual Entry workflow for Royal Road.
         </p>
       </PublicSection>
 
@@ -71,7 +71,7 @@ export default function WebSerialToEpubGuide() {
 
       <PublicSection title="Common questions">
         <p>
-          <strong>How many chapters can I bind?</strong> There is no single limit on the size of a binder itself, but one automated sequence run stops after 51 chapters, as described above. A source can still stop a sequence earlier if its pages are not readable, its navigation is unstable, or it rate-limits the run. If a sequence stops, start a new run from the next chapter, or switch to Manual Entry for the rest, rather than forcing the same automated path again.
+          <strong>How many chapters can I bind?</strong> A binder can hold chapters from multiple runs of up to 50 chapters each. A sequence can end earlier if a page is unreadable or links back to an earlier chapter. If an import pauses and the binder is saved, choose Resume Chapter Sequence to pick up where you left off.
         </p>
         <p>
           <strong>What if the next-chapter link breaks halfway through?</strong> Keep the chapters already in the binder, export them if you want to start reading, and add the remaining chapters manually in reading order, starting from the next chapter after the last one already in the binder. Do not restart the whole serial unless the chapter order is actually wrong.

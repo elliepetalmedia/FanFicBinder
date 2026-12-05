@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { trackEpubMetadataEvent } from "@/lib/epubMetadataAnalytics";
+import { installUnsavedChangesNavigationGuard } from "@/lib/unsavedChangesNavigation";
 import type { EpubMetadataField, EpubMetadataPatch } from "@/lib/epubMetadata";
 import type { MetadataBook, MetadataPreview } from "@/lib/epubMetadataSession";
 
@@ -70,12 +71,19 @@ export function EpubMetadataForm() {
   useEffect(() => { if (error) errorNotice.current?.focus(); }, [error]);
   useEffect(() => {
     if (!dirty) return;
+    const removeNavigationGuard = installUnsavedChangesNavigationGuard(
+      () => dirty,
+      () => window.confirm("You have unsaved metadata changes. Leave this page and discard them?"),
+    );
     function preventLoss(event: BeforeUnloadEvent) {
       event.preventDefault();
       event.returnValue = true;
     }
     window.addEventListener("beforeunload", preventLoss);
-    return () => window.removeEventListener("beforeunload", preventLoss);
+    return () => {
+      removeNavigationGuard();
+      window.removeEventListener("beforeunload", preventLoss);
+    };
   }, [dirty]);
 
   function resetDraft() {
@@ -346,6 +354,9 @@ export function EpubMetadataForm() {
 
     {book && <section aria-labelledby="edit-book-heading" className="space-y-5">
       <h3 ref={editor} tabIndex={-1} id="edit-book-heading" className="font-serif text-xl font-bold focus:outline-none">Current book metadata</h3>
+      {book.original.displayTitle !== book.original.title && (
+        <p className="text-sm text-muted-foreground">Reading systems display <span dir="auto">“{book.original.displayTitle}”</span> as the package title.</p>
+      )}
       {book.original.limitations.length > 0 && <ul aria-label="Editing limitations" className="list-disc space-y-1 rounded-lg bg-muted/50 py-3 pe-3 ps-8 text-sm text-muted-foreground">
         {book.original.limitations.map((limitation, i) => <li key={i}>{limitation}</li>)}
       </ul>}
