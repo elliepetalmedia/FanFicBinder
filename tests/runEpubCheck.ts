@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,23 +25,34 @@ function run(command: string, args: string[]) {
   const result = spawnSync(command, args, { stdio: "inherit" });
   if (result.error) throw result.error;
   if (result.signal) throw new Error("Verification was interrupted by " + result.signal);
-  return result.status === 0;
+  return result.status;
 }
 
-if (!run(java, ["-jar", jar, "--version"])) process.exit(1);
+const version = spawnSync(java, ["-jar", jar, "--version"], { encoding: "utf8" });
+if (version.error) throw version.error;
+const versionOutput = [version.stdout, version.stderr].join("\n").trim();
+console.log(versionOutput);
+if (version.status !== 0 || !/^EPUBCheck v5\.4\.0$/m.test(versionOutput.replace(/\r\n/g, "\n"))) {
+  console.error("The release profile requires EPUBCheck v5.4.0. Version check exit code:", version.status);
+  process.exit(1);
+}
 
 const fixtures = await mkdtemp(join(tmpdir(), "fanficbinder-epubcheck-"));
 try {
   const generator = fileURLToPath(new URL("./generateEpubCheckFixtures.ts", import.meta.url));
-  if (!run(process.execPath, ["--import", "tsx", generator, fixtures])) {
+  if (run(process.execPath, ["--import", "tsx", generator, fixtures]) !== 0) {
     throw new Error("EPUBCheck fixture generation failed.");
   }
 
   const books = (await readdir(fixtures)).filter((file) => file.endsWith(".epub")).sort();
   if (books.length === 0) throw new Error("No EPUBCheck fixtures were generated.");
   for (const book of books) {
-    console.log("Checking " + book);
-    if (!run(java, ["-jar", jar, join(fixtures, book)])) process.exitCode = 1;
+    const bookPath = join(fixtures, book);
+    const digest = createHash("sha256").update(await readFile(bookPath)).digest("hex");
+    console.log("Checking " + book + " (SHA-256 " + digest + ")");
+    const status = run(java, ["-jar", jar, bookPath]);
+    console.log(book + " exit code: " + status);
+    if (status !== 0) process.exitCode = 1;
   }
 } finally {
   await rm(fixtures, { recursive: true });

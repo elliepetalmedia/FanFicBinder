@@ -224,7 +224,24 @@ function normalizeWorkImport(raw: unknown): PersistedWorkImport | null {
 }
 
 /** Build a versioned snapshot from live binder state. Pure. */
-export function serializeBinder(draft: BinderDraft): PersistedBinder {
+export function serializeBinder(
+  draft: BinderDraft,
+  previousDraft?: BinderDraft,
+  previousSnapshot?: PersistedBinder | null,
+): PersistedBinder {
+  const previousChapters = previousDraft && previousSnapshot
+    && previousDraft.chapters.length === previousSnapshot.chapters.length
+    ? new Map(previousDraft.chapters.map((chapter, index) => [chapter, previousSnapshot.chapters[index]] as const))
+    : null;
+  const chapters = previousDraft?.chapters === draft.chapters && previousSnapshot
+    ? previousSnapshot.chapters
+    : draft.chapters
+        .map((chapter) => previousChapters?.get(chapter) ?? normalizeChapter(chapter))
+        .filter((chapter): chapter is PersistedChapter => chapter !== null);
+  const canReuseCover = previousDraft && previousSnapshot
+    && previousDraft.coverImage === draft.coverImage
+    && previousDraft.coverMimeType === draft.coverMimeType
+    && previousDraft.coverMetadataStripped === draft.coverMetadataStripped;
   return {
     version: PERSISTED_BINDER_VERSION,
     id: "current",
@@ -237,14 +254,14 @@ export function serializeBinder(draft: BinderDraft): PersistedBinder {
     spacing: draft.spacing || BINDER_DEFAULTS.spacing,
     dropCaps: draft.dropCaps,
     outputFormat: draft.outputFormat === "reader" ? "reader" : "epub",
-    cover: draft.coverImage ? {
-      data: draft.coverImage,
-      mimeType: draft.coverMimeType || "image/jpeg",
-      ...(draft.coverMetadataStripped ? { metadataStripped: true as const } : {}),
-    } : null,
-    chapters: draft.chapters
-      .map(normalizeChapter)
-      .filter((chapter): chapter is PersistedChapter => chapter !== null),
+    cover: canReuseCover
+      ? previousSnapshot.cover
+      : draft.coverImage ? {
+          data: draft.coverImage,
+          mimeType: draft.coverMimeType || "image/jpeg",
+          ...(draft.coverMetadataStripped ? { metadataStripped: true as const } : {}),
+        } : null,
+    chapters,
     ao3Import: draft.ao3Import ? normalizeWorkImport(draft.ao3Import) : null,
     sequence: normalizeSequence(draft.sequence),
   };
@@ -339,12 +356,33 @@ const DB_STORE = "binder";
 const DB_KEY = "current";
 const DATABASE_VERSION = 2;
 const RECORD_VERSION = 2;
+const SPLIT_RECORD_VERSION = 3;
+const COVER_KEY = "binder-cover";
+const CHAPTER_KEY_PREFIX = "binder-chapter:";
 
 interface DraftRecord {
   storageVersion: typeof RECORD_VERSION;
   revision: string;
   snapshot: PersistedBinder | null;
 }
+
+interface SplitSnapshot {
+  metadata: Omit<PersistedBinder, "chapters" | "cover">;
+  chapterKeys: string[];
+  hasCover: boolean;
+}
+
+interface SplitDraftRecord {
+  storageVersion: typeof SPLIT_RECORD_VERSION;
+  revision: string;
+  snapshot: SplitSnapshot | null;
+}
+
+type CurrentRecord =
+  | { kind: "empty"; revision: null; snapshot: null; newerVersion: false }
+  | { kind: "legacy"; revision: Revision; snapshot: PersistedBinder | null; newerVersion: false }
+  | { kind: "split"; revision: string; record: SplitDraftRecord; newerVersion: false }
+  | { kind: "unsupported"; revision: null; snapshot: null; newerVersion: true };
 
 // null identifies the pre-revision slot (including a legacy v1 draft).
 type Revision = string | null;
@@ -363,6 +401,33 @@ function readCurrent(raw: unknown): { revision: Revision; snapshot: PersistedBin
   const legacy = raw.version === undefined && (Array.isArray(raw.chapters) || typeof raw.bookTitle === "string");
   if (raw.version !== PERSISTED_BINDER_VERSION && !legacy) return unreadable;
   return { revision: null, ...deserializeBinder(raw) };
+}
+
+function isSplitSnapshot(value: unknown): value is SplitSnapshot | null {
+  if (value === null) return true;
+  if (!isRecord(value) || !isRecord(value.metadata) || !Array.isArray(value.chapterKeys)
+    || typeof value.hasCover !== "boolean") return false;
+  if (value.metadata.version !== PERSISTED_BINDER_VERSION || "chapters" in value.metadata || "cover" in value.metadata) return false;
+  const chapterKeys = Array.from(value.chapterKeys);
+  if (!chapterKeys.every((key) => typeof key === "string" && /^binder-chapter:[0-9a-f-]{36}$/i.test(key))) return false;
+  return new Set(chapterKeys).size === chapterKeys.length;
+}
+
+function inspectCurrent(raw: unknown): CurrentRecord {
+  if (raw == null) return { kind: "empty", revision: null, snapshot: null, newerVersion: false };
+  if (isRecord(raw) && raw.storageVersion === SPLIT_RECORD_VERSION) {
+    if (typeof raw.revision !== "string" || !isSplitSnapshot(raw.snapshot)) {
+      return { kind: "unsupported", revision: null, snapshot: null, newerVersion: true };
+    }
+    return { kind: "split", revision: raw.revision, record: raw as unknown as SplitDraftRecord, newerVersion: false };
+  }
+  const current = readCurrent(raw);
+  if (current.newerVersion) return { kind: "unsupported", revision: null, snapshot: null, newerVersion: true };
+  return { kind: "legacy", revision: current.revision, snapshot: current.snapshot, newerVersion: false };
+}
+
+function chapterStorageKey(): string {
+  return CHAPTER_KEY_PREFIX + crypto.randomUUID();
 }
 
 export type PersistResult = { ok: true; revision: string } | { ok: false; reason: string };
@@ -408,7 +473,10 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-async function withStore<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => Promise<T>): Promise<T> {
+async function withStore<T>(
+  mode: IDBTransactionMode,
+  fn: (store: IDBObjectStore, transaction: IDBTransaction) => Promise<T>,
+): Promise<T> {
   const db = await openDatabase();
   try {
     const transaction = db.transaction(DB_STORE, mode);
@@ -416,7 +484,7 @@ async function withStore<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore
       transaction.oncomplete = () => resolve();
       transaction.onabort = () => reject(transaction.error ?? new Error("Local binder storage transaction was aborted."));
     });
-    const [result] = await Promise.all([fn(transaction.objectStore(DB_STORE)), complete]);
+    const [result] = await Promise.all([fn(transaction.objectStore(DB_STORE), transaction), complete]);
     return result;
   } finally {
     db.close();
@@ -427,15 +495,19 @@ function toReason(error: unknown): string {
   return "Local binder storage is unavailable in this browser.";
 }
 
-async function replaceBinderSnapshot(snapshot: PersistedBinder | null, expected: Revision | undefined): Promise<PersistResult> {
+async function replaceBinderSnapshot(
+  snapshot: PersistedBinder | null,
+  expected: Revision | undefined,
+  previousSnapshot?: PersistedBinder | null,
+): Promise<PersistResult> {
   if (!isPersistenceAvailable()) return { ok: false, reason: "Local binder storage is unavailable in this browser." };
   if (expected === undefined) return { ok: false, reason: "Read the saved binder before changing it." };
   try {
-    return await withStore("readwrite", (store) => new Promise<PersistResult>((resolve, reject) => {
+    return await withStore("readwrite", (store, transaction) => new Promise<PersistResult>((resolve, reject) => {
       const read = store.get(DB_KEY);
       read.onerror = () => reject(read.error);
       read.onsuccess = () => {
-        const current = readCurrent(read.result);
+        const current = inspectCurrent(read.result);
         if (current.newerVersion) {
           resolve({ ok: false, reason: "This browser has a saved binder in an unsupported format." });
           return;
@@ -446,9 +518,58 @@ async function replaceBinderSnapshot(snapshot: PersistedBinder | null, expected:
         }
         try {
           const revision = crypto.randomUUID();
-          const record: DraftRecord = { storageVersion: RECORD_VERSION, revision, snapshot };
-          void requestToPromise(store.put(record, DB_KEY)).then(() => resolve({ ok: true, revision }), reject);
+          const priorSplit = current.kind === "split" ? current.record.snapshot : null;
+          const priorKeys = priorSplit?.chapterKeys ?? [];
+          const chapterKeys: string[] = [];
+          const chapterWrites: Array<{ key: string; chapter: PersistedChapter }> = [];
+
+          if (snapshot) {
+            const keysByChapter = new Map<PersistedChapter, string[]>();
+            if (current.kind === "split" && previousSnapshot && priorKeys.length === previousSnapshot.chapters.length) {
+              previousSnapshot.chapters.forEach((chapter, index) => {
+                const keys = keysByChapter.get(chapter) ?? [];
+                keys.push(priorKeys[index]);
+                keysByChapter.set(chapter, keys);
+              });
+            }
+            for (const chapter of snapshot.chapters) {
+              const reusedKey = keysByChapter.get(chapter)?.shift();
+              const key = reusedKey ?? chapterStorageKey();
+              chapterKeys.push(key);
+              if (!reusedKey) chapterWrites.push({ key, chapter });
+            }
+          }
+
+          const requests: Promise<unknown>[] = [];
+          const nextKeys = new Set(chapterKeys);
+          if (current.kind === "split") {
+            for (const key of priorKeys) {
+              if (!nextKeys.has(key)) requests.push(requestToPromise(store.delete(key)));
+            }
+            if (!snapshot?.cover && priorSplit?.hasCover) requests.push(requestToPromise(store.delete(COVER_KEY)));
+          }
+
+          for (const { key, chapter } of chapterWrites) requests.push(requestToPromise(store.put(chapter, key)));
+          if (snapshot?.cover && !(current.kind === "split" && priorSplit?.hasCover && previousSnapshot?.cover === snapshot.cover)) {
+            requests.push(requestToPromise(store.put(snapshot.cover, COVER_KEY)));
+          }
+
+          const splitSnapshot: SplitSnapshot | null = snapshot
+            ? {
+                metadata: (({ chapters: _chapters, cover: _cover, ...metadata }) => metadata)(snapshot),
+                chapterKeys,
+                hasCover: snapshot.cover !== null,
+              }
+            : null;
+          const record: SplitDraftRecord = { storageVersion: SPLIT_RECORD_VERSION, revision, snapshot: splitSnapshot };
+          requests.push(requestToPromise(store.put(record, DB_KEY)));
+          void Promise.all(requests).then(() => resolve({ ok: true, revision }), reject);
         } catch (error) {
+          try {
+            transaction.abort();
+          } catch {
+            // The transaction may already have aborted after a failed request.
+          }
           reject(error);
         }
       };
@@ -458,15 +579,62 @@ async function replaceBinderSnapshot(snapshot: PersistedBinder | null, expected:
   }
 }
 
-export function saveBinderSnapshot(snapshot: PersistedBinder, expected?: Revision): Promise<PersistResult> {
-  return replaceBinderSnapshot(snapshot, expected);
+export function saveBinderSnapshot(
+  snapshot: PersistedBinder,
+  expected?: Revision,
+  previousSnapshot?: PersistedBinder | null,
+): Promise<PersistResult> {
+  return replaceBinderSnapshot(snapshot, expected, previousSnapshot);
 }
 
 export async function loadBinderSnapshot(): Promise<LoadResult> {
   if (!isPersistenceAvailable()) return { ok: false, reason: "Local binder storage is unavailable in this browser." };
   try {
-    const raw = await withStore("readonly", (store) => requestToPromise(store.get(DB_KEY)));
-    return { ok: true, ...readCurrent(raw) };
+    return await withStore("readonly", (store) => new Promise<LoadResult>((resolve, reject) => {
+      const read = store.get(DB_KEY);
+      read.onerror = () => reject(read.error ?? new Error("Local binder storage request failed."));
+      read.onsuccess = () => {
+        try {
+          const current = inspectCurrent(read.result);
+          if (current.kind !== "split") {
+            resolve({ ok: true, snapshot: current.snapshot, revision: current.revision, newerVersion: current.newerVersion });
+            return;
+          }
+          const split = current.record.snapshot;
+          if (!split) {
+            resolve({ ok: true, snapshot: null, revision: current.revision, newerVersion: false });
+            return;
+          }
+          const chapterRequests = split.chapterKeys.map((key) => store.get(key));
+          const coverRequest = split.hasCover ? store.get(COVER_KEY) : null;
+          const requests = coverRequest ? [...chapterRequests, coverRequest] : chapterRequests;
+          void Promise.all(requests.map(requestToPromise)).then((values) => {
+            const chapterValues = values.slice(0, chapterRequests.length);
+            if (chapterValues.some((chapter) => normalizeChapter(chapter) === null)) {
+              resolve({ ok: false, reason: "A saved chapter could not be read. The original binder is still stored on this device." });
+              return;
+            }
+            const cover = coverRequest ? values[values.length - 1] : null;
+            if (split.hasCover && normalizeCover(cover) === null) {
+              resolve({ ok: false, reason: "The saved cover could not be read. The original binder is still stored on this device." });
+              return;
+            }
+            const restored = deserializeBinder({ ...split.metadata, chapters: chapterValues, cover });
+            if (restored.newerVersion) {
+              resolve({ ok: true, snapshot: null, revision: current.revision, newerVersion: true });
+              return;
+            }
+            if (!restored.snapshot || restored.snapshot.chapters.length !== chapterValues.length) {
+              resolve({ ok: false, reason: "The saved binder could not be read completely. The original binder is still stored on this device." });
+              return;
+            }
+            resolve({ ok: true, snapshot: restored.snapshot, revision: current.revision, newerVersion: false });
+          }, reject);
+        } catch (error) {
+          reject(error);
+        }
+      };
+    }));
   } catch (error) {
     return { ok: false, reason: toReason(error) };
   }

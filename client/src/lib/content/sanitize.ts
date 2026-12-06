@@ -1,16 +1,11 @@
 import { escapeXml } from "@/lib/chapter";
-import { isVisuallyHiddenElement } from "./visibility";
+import { CONTENT_BLOCK_ELEMENTS, pruneHiddenContent } from "./visibility";
 
 const SAFE_ELEMENTS = new Set([
   "a", "abbr", "b", "blockquote", "br", "cite", "code", "dd", "del", "div", "dl", "dt",
   "em", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img",
   "li", "ol", "p", "pre", "q", "s", "small", "span", "strong", "sub", "sup", "table",
   "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul",
-]);
-
-const DROP_WITH_CONTENT = new Set([
-  "base", "button", "canvas", "embed", "form", "frame", "frameset", "head", "iframe", "input",
-  "link", "math", "meta", "noscript", "object", "script", "select", "style", "svg", "template", "textarea",
 ]);
 
 const GLOBAL_ATTRIBUTES = new Set(["class", "dir", "lang", "title"]);
@@ -110,17 +105,20 @@ export function sanitizeContent(content: string, sourceUrl?: string, options: Sa
   try {
     const doc = new DOMParser().parseFromString(`<body>${content}</body>`, "text/html");
     const body = doc.body;
+    pruneHiddenContent(body);
 
     body.querySelectorAll("*").forEach((element) => {
       if (!element.isConnected) return;
       const elementName = element.localName.toLowerCase();
-      if (isVisuallyHiddenElement(element) || DROP_WITH_CONTENT.has(elementName)) {
-        element.remove();
-        return;
-      }
       if (!SAFE_ELEMENTS.has(elementName)) {
-        element.replaceWith(...Array.from(element.childNodes));
-        return;
+        const children = Array.from(element.childNodes);
+        if (CONTENT_BLOCK_ELEMENTS.has(elementName)) {
+          const block = doc.createElement("div");
+          block.append(...children);
+          element.replaceWith(block);
+        } else {
+          element.replaceWith(...children);
+        }
       }
     });
 

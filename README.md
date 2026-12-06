@@ -68,24 +68,31 @@ EPUBCheck profile for release validation.
 
 ## Local binder drafts
 
-Autosave stores one draft per browser profile and origin. The first save after
-opening a draft upgrades its storage record. Each save and Clear All checks the
-current revision in the same IndexedDB transaction. Clear All leaves a revision
-marker so a tab with an older draft cannot recreate it through autosave.
+Autosave stores one draft per browser profile and origin. The first successful
+save of a legacy draft atomically separates the binder metadata, chapters, and
+cover within the existing IndexedDB database. A metadata edit can then check
+and update the revision without rewriting the prose or cover. Each save and
+Clear All checks the current revision in the same transaction. Clear All leaves
+a revision marker so an older tab cannot recreate the draft through autosave.
 
 On a conflict, the current tab keeps its edits in memory and pauses autosave.
-Retry Autosave checks storage again. Use Save This Tab’s Binder to explicitly
-replace a different saved draft, or Reload Saved Binder to choose the saved
-version. Export EPUB or Reader Mode HTML first if you want a reading copy of the
-open binder. If this app encounters a newer storage format, use a version that
-supports it before trying to change the saved draft.
+Retry Autosave checks storage again. Retry Binder Recovery retries an unfinished
+restore. Use Save This Tab’s Binder to explicitly replace a different saved
+draft, or Reload Saved Binder to choose the saved version. Export EPUB or Reader
+Mode HTML first if you want a reading copy of the open binder. If this app
+encounters a newer storage format, use a version that supports it before changing
+the saved draft.
 
-The app waits for a pending save on in-app link navigation and warns before
-unloading with unsaved edits where the browser allows it. Check the save
-status before reloading. Abrupt shutdown and unsupported browser history
-traversals can interrupt pending writes. This storage upgrade also prevents
-older app builds from opening the draft database, so review drafts before
-rolling back to an older build.
+The app groups rapid edits and waits for a pending save on in-app link
+navigation. Browsers may warn before unloading with unsaved edits. Manual Entry
+becomes part of the binder when you select Save Chapter. Check the save status
+before reloading. Abrupt shutdown and unsupported browser history traversals can
+interrupt pending writes.
+
+Builds that support only the single-record layout reject migrated drafts.
+Reopen a build that supports the split layout to recover the draft after a
+rollback. An exported EPUB or Reader Mode HTML file stays readable during the
+rollback.
 
 For exports, an explicit book language tag sets the package language. Otherwise
 the first known chapter language in queue order sets it, with English as the

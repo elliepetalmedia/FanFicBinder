@@ -1,7 +1,8 @@
 import { Readability } from "@mozilla/readability";
 import { getAutomatedFetchRestriction } from "@shared/automated-source-policy";
-import { normalizeLanguageTag } from "../chapter";
-import { findAo3NextChapter, isAo3Host } from "../sources/ao3";
+import { normalizeLanguageTag, plainTextToChapterContent } from "../chapter";
+import { pruneHiddenContent } from "../content/visibility";
+import { isAo3ChapterSourceUrl, isAo3Host, parseAo3ChapterResponse, parseAo3Metadata } from "../sources/ao3";
 import {
   classifyProxyFailure,
   createProxyPacer,
@@ -26,6 +27,7 @@ export interface FetchChapterResult {
 export interface ProxyContent {
   content: string;
   effectiveUrl: string;
+  sourceKind: "html" | "plain-text";
 }
 
 export interface FetchChapterSequenceCheckpoint {
@@ -159,7 +161,9 @@ export async function fetchViaFirstPartyProxy(
     throw new Error("The source page returned no readable content.");
   }
 
-  if (text.includes('src="/src/main.tsx"')) {
+  const sourceKind = response.headers.get("x-source-kind");
+  const validatedSourceKind = sourceKind === "plain-text" ? "plain-text" : "html";
+  if (validatedSourceKind === "html" && text.includes('src="/src/main.tsx"')) {
     throw new Error("The local proxy is not available. Run the full dev server or deploy the Netlify function.");
   }
 
@@ -169,7 +173,14 @@ export async function fetchViaFirstPartyProxy(
   }
   const effectiveUrl = validateAutomatedFetchUrl(sourceUrl);
   effectiveUrl.hash = "";
-  return { content: text, effectiveUrl: effectiveUrl.toString() };
+  return {
+    content: text,
+    effectiveUrl: effectiveUrl.toString(),
+    // Older adapters sent HTML or text in the same inert transport without identifying which.
+    // Missing or unknown kinds use the historical sanitized HTML extraction for compatibility.
+    // Literal plain-text fidelity is not guaranteed until both versions support this header.
+    sourceKind: validatedSourceKind,
+  };
 }
 
 function fallbackArticle(doc: Document, title: string, content: string): ReadabilityArticle {
@@ -228,6 +239,18 @@ export function findNextChapterUrl(doc: Document): string | null {
 
 function sourceHostMatches(url: URL, domain: string): boolean {
   return url.hostname === domain || url.hostname.endsWith(`.${domain}`);
+}
+
+function plainTextTitle(sourceUrl: string): string {
+  const parsed = new URL(sourceUrl);
+  const segment = parsed.pathname.split("/").filter(Boolean).at(-1) ?? parsed.hostname;
+  let title = segment;
+  try {
+    title = decodeURIComponent(segment);
+  } catch {
+    // Keep the encoded path segment when it contains malformed escapes.
+  }
+  return title.replace(/\.(?:txt|text)$/i, "").replace(/[-_]+/g, " ").trim() || "Imported Text";
 }
 
 export function chapterUrlIdentity(url: string): string {
@@ -396,12 +419,38 @@ export async function mockFetchUrl(
   try {
     const fetched = await fetchViaFirstPartyProxy(parsedUrl.toString(), options);
     if (options.signal?.aborted) throw new DOMException("The request was cancelled.", "AbortError");
+    if (fetched.sourceKind === "plain-text") {
+      if (isAo3Host(parsedUrl.href) || isAo3Host(fetched.effectiveUrl)) {
+        throw new Error("AO3 did not return an HTML chapter. Use Manual Entry for this page.");
+      }
+      return {
+        title: plainTextTitle(fetched.effectiveUrl),
+        content: plainTextToChapterContent(fetched.content, { preserveLineBreaks: true }),
+        effectiveUrl: fetched.effectiveUrl,
+      };
+    }
+
+    if (isAo3ChapterSourceUrl(parsedUrl.href) || isAo3ChapterSourceUrl(fetched.effectiveUrl)) {
+      const response = parseAo3ChapterResponse(fetched.content, parsedUrl.toString(), fetched.effectiveUrl);
+      return {
+        title: response.section.title || "Unknown Chapter",
+        content: response.section.content,
+        nextUrl: response.nextUrl,
+        effectiveUrl: fetched.effectiveUrl,
+        language: normalizeLanguageTag(parseAo3Metadata(fetched.content)?.language),
+      };
+    }
+
     const parser = new DOMParser();
     const doc = parser.parseFromString(fetched.content, "text/html");
     doc.querySelectorAll("base").forEach((base) => base.remove());
     const base = doc.createElement("base");
     base.href = fetched.effectiveUrl;
     doc.head.appendChild(base);
+    const nextUrl = findNextChapterUrl(doc);
+    pruneHiddenContent(doc.body);
+    doc.body.removeAttribute("style");
+    doc.body.querySelectorAll("[style]").forEach((element) => element.removeAttribute("style"));
 
     const reader = new Readability(doc.cloneNode(true) as Document);
     let article = reader.parse();
@@ -424,7 +473,7 @@ export async function mockFetchUrl(
     return {
       title: article.title || "Unknown Chapter",
       content: article.content,
-      nextUrl: isAo3Host(fetched.effectiveUrl) ? findAo3NextChapter(doc, fetched.effectiveUrl) : findNextChapterUrl(doc),
+      nextUrl,
       effectiveUrl: fetched.effectiveUrl,
       language: normalizeLanguageTag(doc.documentElement.lang),
     };

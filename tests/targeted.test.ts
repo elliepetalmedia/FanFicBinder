@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
+import JSZip from "jszip";
 import { runReadingCalculatorTests } from "./readingCalculator.test";
 import { runReadingCalculatorAnalyticsTests } from "./readingCalculatorAnalytics.test";
 import { calculateReading, formatDuration, formatNumber } from "../client/src/lib/readingCalculator";
@@ -20,7 +21,9 @@ import { runEpubMetadataValidationTests } from "./epubMetadata.test";
 import { COVER_TEMPLATES } from "../client/src/lib/coverStudioTemplates";
 
 import { countChapterWords, countChapterWordsAsync, countTextWordsAsync, countWords, escapeXml, plainTextToChapterContent } from "../client/src/lib/chapter";
-import { CONVERTER_HANDOFF_MAX_AGE_MS, CONVERTER_HANDOFF_STORAGE_KEY, CONVERTER_PATH, consumeConverterHandoff, storeConverterHandoff } from "../client/src/lib/converterHandoff";
+import { createEpubBlob } from "../client/src/lib/exporters/epub";
+import { createReaderModeHTML } from "../client/src/lib/exporters/readerHtml";
+import { CONVERTER_HANDOFF_MAX_AGE_MS, CONVERTER_HANDOFF_STORAGE_KEY, CONVERTER_PATH, consumeConverterHandoff, isValidConverterUrl, storeConverterHandoff } from "../client/src/lib/converterHandoff";
 import {
   appendUniqueChapter,
   BINDER_DEFAULTS,
@@ -40,6 +43,7 @@ import {
   importAo3WorkChapters,
   isRetryableImportError,
 } from "../client/src/lib/importer/workImporter";
+import { insertAo3Chapter } from "../client/src/lib/importer/ao3Queue";
 import {
   detectAo3AccessGate,
   extractAo3ChapterSections,
@@ -47,6 +51,7 @@ import {
   isAo3WorkUrl,
   normalizeAo3ChapterUrl,
   normalizeAo3WorkUrl,
+  parseAo3ChapterResponse,
   parseAo3Chapter,
   parseAo3Manifest,
   parseAo3Metadata,
@@ -302,6 +307,14 @@ async function testAo3WorkHeaderDiscovery() {
     assert.deepEqual(manifest.chapters.map(({ id }) => id), expected);
     assert.match(extractAo3ChapterSections(redirected, "12345")[0].content, /FIRST ENDING AFTER THE DIV/);
   }
+  const selectorOnlyDocument = new DOMParser().parseFromString(redirected, "text/html");
+  selectorOnlyDocument.querySelectorAll("#chapters .userstuff").forEach((element) => element.remove());
+  const selectorOnly = selectorOnlyDocument.documentElement.outerHTML;
+  assert.equal(parseAo3Manifest(selectorOnly, first), null);
+  await assert.rejects(
+    fetchAo3WorkManifest(work, async () => ({ content: selectorOnly, effectiveUrl: first })),
+    /chapter list could not be verified/,
+  );
 
   const body = (id: string, index: number) => `<div class="chapter" id="chapter-${index}">
     <div class="chapter preface group"><h3 class="title"><a href="${work}/chapters/${id}">Chapter ${index}</a>: Title ${index}</h3></div>
@@ -320,6 +333,33 @@ async function testAo3WorkHeaderDiscovery() {
     assert.match(chapter.content, new RegExp("Distinctive ending " + chapter.chapterId));
     assert.doesNotMatch(chapter.content, /Chapter Text/);
   }
+
+  const queuedChapters = imported.imported.reduce((chapters, chapter) => insertAo3Chapter(chapters, {
+    id: chapter.chapterId,
+    title: chapter.title,
+    content: chapter.content,
+    wordCount: 2,
+    sourceUrl: chapter.sourceUrl,
+    ao3Source: { workId: "12345", chapterId: chapter.chapterId },
+  }, complete), [] as Array<{
+    id: string;
+    title: string;
+    content: string;
+    wordCount: number;
+    sourceUrl: string;
+    ao3Source: { workId: string; chapterId: string };
+  }>);
+  assert.deepEqual(queuedChapters.map(({ ao3Source }) => ao3Source.chapterId), expected);
+  const readerHtml = createReaderModeHTML(queuedChapters, { title: "Nested fixture", author: "Writer One" });
+  const readerText = new DOMParser().parseFromString(readerHtml, "text/html").body.textContent ?? "";
+  assert.match(readerText, /Body 2/);
+  assert.match(readerText, /Distinctive ending 33333/);
+  assert.doesNotMatch(readerText, /SUMMARY MUST NOT BE IMPORTED/);
+  const epub = await createEpubBlob(queuedChapters, { title: "Nested fixture", author: "Writer One" });
+  const epubArchive = await JSZip.loadAsync(await epub.arrayBuffer());
+  const exportedChapter = await epubArchive.file("OEBPS/chapter_2.xhtml")?.async("string");
+  assert.match(exportedChapter ?? "", /Body 2/);
+  assert.doesNotMatch(exportedChapter ?? "", /SUMMARY MUST NOT BE IMPORTED/);
 
   for (const [content, responseUrl] of [
     [full.replace(body("22222", 2), ""), effectiveUrl],
@@ -346,12 +386,81 @@ function testAo3ChapterExtraction() {
   const single = parseAo3Chapter(readFixture("ao3/single-chapter.html"));
   assert.ok(single);
   assert.equal(single.title, "Only Chapter");
+  const validatedSingle = parseAo3ChapterResponse(
+    readFixture("ao3/single-chapter.html"),
+    "https://archiveofourown.org/works/777/chapters/99999",
+    "https://archiveofourown.org/works/777/chapters/99999",
+  );
+  assert.equal(validatedSingle.chapterId, "99999");
+  assert.match(validatedSingle.section.content, /complete single-chapter story/);
+  const aliased = parseAo3ChapterResponse(
+    readFixture("ao3/single-chapter.html"), "https://archiveofourown.org/chapters/99999",
+    "https://archiveofourown.org/works/777/chapters/99999",
+  );
+  assert.equal(aliased.chapterId, "99999");
+  assert.match(aliased.section.content, /complete single-chapter story/);
+  assert.throws(() => parseAo3ChapterResponse(
+    readFixture("ao3/single-chapter.html"),
+    "https://archiveofourown.org/chapters/99998",
+    "https://archiveofourown.org/works/777/chapters/99999",
+  ), /different chapter/);
 
   assert.equal(parseAo3Chapter(readFixture("ao3/malformed.html")), null);
   assert.equal(parseAo3Chapter('<div class="userstuff">FOOTER TEXT IS NOT A CHAPTER</div>'), null);
   assert.equal(parseAo3Chapter(""), null);
   assert.equal(detectAo3AccessGate(readFixture("ao3/gated-login.html")), "login-required");
+  assert.equal(detectAo3AccessGate(readFixture("ao3/adult-consent.html")), "adult-consent");
+  assert.equal(detectAo3AccessGate(readFixture("ao3/not-found.html")), "not-found");
+  assert.equal(detectAo3AccessGate(readFixture("ao3/adult-confirm-link-only.html")), null);
+  const otherInterstitial = readFixture("ao3/other-interstitial.html");
+  assert.equal(detectAo3AccessGate(otherInterstitial), null);
+  assert.equal(parseAo3Chapter(otherInterstitial, "12345"), null);
+  assert.throws(
+    () => parseAo3ChapterResponse(otherInterstitial,
+      "https://archiveofourown.org/works/12345/chapters/11111",
+      "https://archiveofourown.org/works/12345/chapters/11111"),
+    /verifiable chapter body.*Manual Entry/,
+  );
+  const quotedGateCopy = readFixture("ao3/story-quotes-gate-copy.html");
+  assert.equal(detectAo3AccessGate(quotedGateCopy), null);
+  assert.match(parseAo3Chapter(quotedGateCopy, "12345")?.content ?? "", /only available to registered users/);
+  assert.throws(
+    () => parseAo3ChapterResponse(readFixture("ao3/adult-consent.html"),
+      "https://archiveofourown.org/works/12345/chapters/11111",
+      "https://archiveofourown.org/works/12345/chapters/11111"),
+    /adult-content warning.*Manual Entry/,
+  );
+  assert.throws(
+    () => parseAo3ChapterResponse(readFixture("ao3/adult-confirm-link-only.html"),
+      "https://archiveofourown.org/works/12345/chapters/11111",
+      "https://archiveofourown.org/works/12345/chapters/11111"),
+    /verifiable chapter body.*Manual Entry/,
+  );
   assert.equal(detectAo3AccessGate(readFixture("ao3/chapter1.html")), null);
+  const hiddenOnly = '<div id="workskin"><div id="chapters"><div class="chapter" id="chapter-1">' +
+    '<div class="userstuff"><p style="display:none">Hidden words only.</p></div></div></div></div>';
+  assert.equal(parseAo3Chapter(hiddenOnly, "12345"), null);
+  const hiddenWrapper = '<div id="workskin"><div id="chapters"><div class="chapter" id="chapter-1">' +
+    '<div class="userstuff" style="visibility:hidden"><p>Hidden wrapper prose.</p>' +
+    '<p style="visibility:visible">Visible descendant prose.</p></div></div></div></div>';
+  const visibleDescendant = parseAo3Chapter(hiddenWrapper, "12345");
+  assert.match(visibleDescendant?.content ?? "", /Visible descendant prose/);
+  assert.doesNotMatch(visibleDescendant?.content ?? "", /Hidden wrapper prose/);
+  const visibleDescendantExport = createReaderModeHTML([{
+    id: "visible-descendant",
+    title: "Visible descendant",
+    content: visibleDescendant?.content ?? "",
+    wordCount: 3,
+  }], { title: "AO3 chapter", author: "Test Author" });
+  const visibleDescendantText = new DOMParser().parseFromString(visibleDescendantExport, "text/html").body.textContent ?? "";
+  assert.match(visibleDescendantText, /Visible descendant prose/);
+  assert.doesNotMatch(visibleDescendantText, /Hidden wrapper prose/);
+  const nonProseOnly = '<div id="workskin"><div id="chapters"><div class="chapter" id="chapter-1">' +
+    '<div class="userstuff"><script>not story text</script><style>.hidden { display: none }</style></div></div></div></div>';
+  assert.equal(parseAo3Chapter(nonProseOnly, "12345"), null);
+  const imageOnly = '<div id="workskin"><div id="chapters"><div class="chapter" id="chapter-1">' +
+    '<div class="userstuff"><img src="https://archiveofourown.org/images/story.png" alt="Story illustration"></div></div></div></div>';
+  assert.match(parseAo3Chapter(imageOnly, "12345")?.content ?? "", /story\.png/);
 }
 
 async function testAo3StructuredExtraction() {
@@ -438,6 +547,54 @@ async function testAo3StructuredExtraction() {
   const singleWork = await fetchAo3WorkManifest("https://archiveofourown.org/works/456", async () => workWithoutChapterTitle);
   assert.equal(singleWork.chapters[0].title, "Known Work Name");
   assert.equal(singleWork.chapters[0].id, "work-456");
+  const fallbackImport = await importAo3WorkChapters(singleWork, async () => ({
+    content: workWithoutChapterTitle,
+    effectiveUrl: "https://archiveofourown.org/works/456",
+  }), { delayMs: 0 });
+  assert.deepEqual(fallbackImport.imported.map(({ chapterId }) => chapterId), ["work-456"]);
+  assert.match(fallbackImport.imported[0].content, /Only story text/);
+  const ambiguousMultiWork = await importAo3WorkChapters({
+    ...singleWork,
+    chapters: [
+      { id: "4561", url: "https://archiveofourown.org/works/456/chapters/4561", title: "Chapter one", order: 1 },
+      { id: "4562", url: "https://archiveofourown.org/works/456/chapters/4562", title: "Chapter two", order: 2 },
+    ],
+  }, async () => ({ content: workWithoutChapterTitle, effectiveUrl: "https://archiveofourown.org/works/456" }), {
+    delayMs: 0,
+  });
+  assert.equal(ambiguousMultiWork.imported.length, 0);
+  assert.equal(ambiguousMultiWork.failed.length, 2);
+  assert.ok(ambiguousMultiWork.failed.every(({ error }) => /verifiable match/.test(error)));
+  assert.throws(
+    () => parseAo3ChapterResponse(
+      workWithoutChapterTitle,
+      "https://archiveofourown.org/works/456/chapters/456",
+      "https://archiveofourown.org/works/456",
+    ),
+    /one verifiable chapter body/,
+  );
+
+  for (const [fixture, expected] of [
+    ["ao3/gated-login.html", /login|restricted|Manual Entry/i],
+    ["ao3/adult-consent.html", /adult-content warning.*Manual Entry/i],
+    ["ao3/not-found.html", /not found/i],
+  ] as const) {
+    await assert.rejects(
+      fetchAo3WorkManifest("https://archiveofourown.org/works/12345", async () => readFixture(fixture)),
+      expected,
+    );
+  }
+  let gateAdded = false;
+  const gatedImport = await importAo3WorkChapters({
+    metadata: { title: "Restricted", author: "Unknown Author", workId: "999", sourceUrl: "https://archiveofourown.org/works/999" },
+    chapters: [{ id: "99999", url: "https://archiveofourown.org/works/999/chapters/99999", title: "Restricted chapter", order: 1 }],
+  }, async (url) => ({ content: readFixture("ao3/gated-login.html"), effectiveUrl: url }), {
+    delayMs: 0,
+    onChapter: () => { gateAdded = true; },
+  });
+  assert.equal(gatedImport.imported.length, 0);
+  assert.equal(gateAdded, false);
+  assert.match(gatedImport.failed[0].error, /Manual Entry/);
 
   await assert.rejects(
     fetchAo3WorkManifest("https://archiveofourown.org/works/12345", async () => ({
@@ -452,6 +609,16 @@ async function testAo3StructuredExtraction() {
   );
   assert.equal(redirectedChapter.imported.length, 0);
   assert.match(redirectedChapter.failed[0].error, /does not match the requested work/);
+  const staleSingleChapter = await importAo3WorkChapters(
+    { ...manifest, chapters: [manifest.chapters[0]] },
+    async () => ({
+      content: readFixture("ao3/chapter1.html"),
+      effectiveUrl: "https://archiveofourown.org/works/12345/chapters/22222",
+    }),
+    { delayMs: 0 },
+  );
+  assert.equal(staleSingleChapter.imported.length, 0);
+  assert.match(staleSingleChapter.failed[0].error, /different chapter than the saved manifest/);
 }
 
 function testAdapterRouting() {
@@ -702,6 +869,8 @@ function testConverterHandoff() {
 
   assert.equal(storeConverterHandoff(trickyUrl, storage, 10_000), true);
   assert.equal(consumeConverterHandoff(storage, 10_001), new URL(trickyUrl).toString());
+  assert.equal(isValidConverterUrl(workUrl), true);
+  assert.equal(isValidConverterUrl("https://reader:private-secret@example.com/story"), false);
 
   values.set(CONVERTER_HANDOFF_STORAGE_KEY, JSON.stringify({ url: workUrl, createdAt: 1_000 }));
   assert.equal(consumeConverterHandoff(storage, 1_000 + CONVERTER_HANDOFF_MAX_AGE_MS), null, "Expired handoffs are rejected and cleared");
@@ -722,6 +891,18 @@ function testConverterHandoff() {
   assert.throws(() => storeConverterHandoff("ftp://example.com/x", storage), /http/);
   assert.throws(() => storeConverterHandoff("not a url", storage), /http/);
   assert.throws(() => storeConverterHandoff("", storage), /http/);
+  assert.throws(() => storeConverterHandoff("https://reader:private-secret@example.com/story", storage), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /http/);
+    assert.doesNotMatch(error.message, /reader|private-secret/);
+    return true;
+  });
+  values.set(CONVERTER_HANDOFF_STORAGE_KEY, JSON.stringify({
+    url: "https://reader:private-secret@example.com/story",
+    createdAt: 30_000,
+  }));
+  assert.equal(consumeConverterHandoff(storage, 30_001), null, "Stored credential URLs are rejected on read");
+  assert.equal(values.has(CONVERTER_HANDOFF_STORAGE_KEY), false, "Rejected stored values are removed");
 }
 
 function testGuideConverterCtas() {
@@ -1060,8 +1241,12 @@ function testAnalyticsUrlPrivacy(html: string) {
   assert.ok(script, "Analytics initialization must exist");
   assert.ok(html.indexOf(script) < html.indexOf('src="https://www.googletagmanager.com/gtag/js'), "Clean legacy URLs before loading the Google tag");
   assert.ok(script.indexOf("history.replaceState") < script.indexOf("gtag('config'"), "Clean legacy URLs before configuring analytics");
+  for (const route of Object.values(seoRoutes)) {
+    assert.ok(script.includes(`'${route.path}'`), `Analytics allowlist omits ${route.path}`);
+  }
 
   const storyUrl = "https://example.com/story?chapter=2#part";
+  const credentialUrl = "https://reader:private-secret@example.com/story?chapter=2#private";
   const values = new Map<string, string>();
   const storage = {
     getItem: (key: string) => values.get(key) ?? null,
@@ -1073,6 +1258,8 @@ function testAnalyticsUrlPrivacy(html: string) {
     referrer: string;
     expectedPath: string | null;
     expectedHandoff: string | null;
+    expectedPageLocation: string;
+    expectedPageReferrer: string;
     priorHandoff: boolean;
   }> = [
     {
@@ -1080,6 +1267,8 @@ function testAnalyticsUrlPrivacy(html: string) {
       referrer: "https://example.org/guide?q=private#fragment",
       expectedPath: "/?keep=public#fragment",
       expectedHandoff: storyUrl,
+      expectedPageLocation: "https://fanficbinder.com/",
+      expectedPageReferrer: "https://example.org",
       priorHandoff: false,
     },
     {
@@ -1087,6 +1276,8 @@ function testAnalyticsUrlPrivacy(html: string) {
       referrer: `https://fanficbinder.com/?url=${encodeURIComponent(storyUrl)}`,
       expectedPath: null,
       expectedHandoff: null,
+      expectedPageLocation: "https://fanficbinder.com/guides",
+      expectedPageReferrer: "https://fanficbinder.com/",
       priorHandoff: false,
     },
     {
@@ -1094,7 +1285,27 @@ function testAnalyticsUrlPrivacy(html: string) {
       referrer: "",
       expectedPath: "/?keep=1#chapter",
       expectedHandoff: null,
+      expectedPageLocation: "https://fanficbinder.com/",
+      expectedPageReferrer: "",
       priorHandoff: true,
+    },
+    {
+      currentUrl: `https://fanficbinder.com/?url=${encodeURIComponent(credentialUrl)}&keep=1#private`,
+      referrer: "https://fanficbinder.com/private/other-secret?token=hidden",
+      expectedPath: "/?keep=1#private",
+      expectedHandoff: null,
+      expectedPageLocation: "https://fanficbinder.com/",
+      expectedPageReferrer: "https://fanficbinder.com",
+      priorHandoff: true,
+    },
+    {
+      currentUrl: "https://fanficbinder.com/profiles/private-id?email=hidden#private",
+      referrer: "https://example.org/private/other-secret?token=hidden",
+      expectedPath: null,
+      expectedHandoff: null,
+      expectedPageLocation: "https://fanficbinder.com",
+      expectedPageReferrer: "https://example.org",
+      priorHandoff: false,
     },
   ];
 
@@ -1125,9 +1336,9 @@ function testAnalyticsUrlPrivacy(html: string) {
     assert.deepEqual(calls.map((call) => call[0]), ["js", "config"], "Legacy cleanup must not add a duplicate analytics page view");
     assert.equal(calls[1][1], "G-JSR0ENQPEY");
     const config = calls[1][2] as Record<string, unknown>;
-    assert.equal(config.page_location, context.location.origin + context.location.pathname);
-    assert.equal(config.page_referrer, scenario.referrer ? new URL(scenario.referrer).origin + new URL(scenario.referrer).pathname : "");
-    assert.doesNotMatch(JSON.stringify(calls), /example\.com\/story|chapter=2/, "Analytics queue must not contain the handed-off story URL");
+    assert.equal(config.page_location, scenario.expectedPageLocation);
+    assert.equal(config.page_referrer, scenario.expectedPageReferrer);
+    assert.doesNotMatch(JSON.stringify(calls), /example\.com\/story|chapter=2|private-secret|private-id|other-secret|email=hidden|token=hidden/, "Analytics queue must not contain private URLs or credentials");
     assert.equal(replacedUrl, scenario.expectedPath, "Legacy cleanup preserves unrelated query values and the fragment");
 
     if (scenario.expectedHandoff) {
@@ -1208,6 +1419,10 @@ function testNotFoundSeo() {
 }
 
 function testPrerenderOutput() {
+  const kofiSource = fs.readFileSync(path.join(repoRoot, "client/src/components/home/KofiButton.tsx"), "utf8");
+  assert.match(kofiSource, /href="https:\/\/ko-fi\.com\/P5G82BHOFO"/);
+  assert.doesNotMatch(kofiSource, /storage\.ko-fi\.com|Widget_2\.js|dangerouslySetInnerHTML/i);
+
   for (const route of Object.values(seoRoutes)) {
     const html = readRouteHtml(route.path);
     const canonicalUrl = getCanonicalUrl(route);
@@ -1224,6 +1439,13 @@ function testPrerenderOutput() {
     testAnalyticsUrlPrivacy(html);
     assert.equal(countMatches(html, /href="https:\/\/ko-fi\.com\/P5G82BHOFO"/g), 1);
     assert.match(html, /Support me on Ko-fi/);
+    const donationLink = html.match(/<a\b(?=[^>]*href="https:\/\/ko-fi\.com\/P5G82BHOFO")[^>]*>Support me on Ko-fi<\/a>/)?.[0];
+    assert.ok(donationLink, "The donation control remains a normal link");
+    assert.match(donationLink, /target="_blank"/);
+    assert.match(donationLink, /rel="noopener noreferrer"/);
+    assert.match(donationLink, /aria-label="Support me on Ko-fi"/);
+    assert.match(donationLink, /bg-\[#ff7a14\]/);
+    assert.doesNotMatch(html, /Widget_2\.js|kofiwidget2/i, "Rendering the button must not load or inject the Ko-fi widget");
 
     if (route.path === "/") {
       assert.match(html, /Build your offline reading file, chapter by chapter\. No ads\. No accounts\. Private/);

@@ -41,7 +41,7 @@ export default function FAQ() {
           Some sites block automated fetching or return pages that are not readable through a proxy. Wattpad commonly blocks this kind of tool. If a fetch fails, open the chapter in your browser, copy the story text, and use Manual Entry.
         </p>
         <p>
-          FanFicBinder rejects private/internal URLs, unsupported protocols, non-HTML responses, and oversized responses for safety and predictability.
+          FanFicBinder rejects private/internal URLs, unsupported protocols, and oversized responses. It extracts readable HTML and safely converts text/plain pages into escaped paragraphs.
         </p>
         <p>
           See <Link href="/guides/when-url-fetching-fails/" className="text-primary hover:text-primary/80">what to do when URL fetching fails</Link> or the <Link href="/guides/manual-entry-for-blocked-sites/" className="text-primary hover:text-primary/80">manual entry workflow</Link> for the clean fallback path.

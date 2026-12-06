@@ -52,9 +52,12 @@ export class ProxyRequestError extends Error {
 
 export type ProxyFailureKind = "local_rate_limit" | "upstream_rate_limit" | "transient" | "permanent";
 
+export type ProxySourceKind = "html" | "plain-text";
+
 export interface ProxyFetchResult {
   content: string;
   effectiveUrl: string;
+  sourceKind?: ProxySourceKind;
 }
 
 export interface ProxyErrorResponse {
@@ -476,7 +479,10 @@ export async function fetchReadableContent(
     if (bytes.byteLength > MAX_RESPONSE_BYTES) {
       throw new ProxyRequestError(413, "The source page is too large to import.");
     }
-    return { content: decodeReadableContent(bytes, contentType), effectiveUrl: target.url.toString() };
+    const sourceKind: ProxySourceKind = contentType.split(";", 1)[0].trim().toLowerCase() === "text/plain"
+      ? "plain-text"
+      : "html";
+    return { content: decodeReadableContent(bytes, contentType), effectiveUrl: target.url.toString(), sourceKind };
   }
   throw new ProxyRequestError(502, "The source site redirected too many times.");
 }

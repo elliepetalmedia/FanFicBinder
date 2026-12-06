@@ -45,6 +45,9 @@ test("the built Express runtime serves every canonical route and the discovery a
     Array.from(window.document.getElementsByTagName("loc"), (loc) => loc.textContent).sort(),
     seoRouteList.map((route) => getCanonicalPageUrl(route.path)).sort(),
   );
+  const homeSitemapEntry = Array.from(window.document.getElementsByTagName("url"))
+    .find((entry) => entry.getElementsByTagName("loc")[0]?.textContent === getCanonicalPageUrl("/"));
+  assert.equal(homeSitemapEntry?.getElementsByTagName("lastmod")[0]?.textContent, "2026-12-05");
   window.close();
   const robots = await fetch(origin + "/robots.txt");
   assert.equal(robots.status, 200);

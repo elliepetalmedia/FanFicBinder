@@ -177,6 +177,35 @@ test("refreshes the package timestamp while preserving resource-refined timestam
   ]);
 });
 
+test("unrelated EPUB 3 metadata edits preserve timestamp annotations and reject ambiguous timestamp markup", () => {
+  const makeDoc = () => fixture(`<dc:title xmlns:dc="${DC}">Book</dc:title>`);
+  const doc = makeDoc();
+  const selector = '[property="dcterms:modified"]';
+  const modified = doc.querySelector(selector)!;
+  modified.setAttribute("id", "published-modification");
+  modified.prepend(doc.createComment("Preserve timestamp comment"));
+  modified.append(doc.createProcessingInstruction("fixture", "preserve=yes"));
+  const { edited, xml } = mutate(doc, { publisher: "New publisher" });
+  assert.match(xml, /<!--Preserve timestamp comment-->\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z<\?fixture preserve=yes\?>/);
+  assert.equal(edited.querySelector(selector)?.id, "published-modification");
+  for (const corrupt of [
+    (element: Element) => element.removeAttribute("id"),
+    (element: Element) => element.firstChild?.remove(),
+    (element: Element) => element.lastChild?.remove(),
+  ]) {
+    const tampered = parse(xml);
+    corrupt(tampered.querySelector(selector)!);
+    assert.throws(() => assertUneditedEpubMetadataPreserved(doc, tampered, "3.0", ["publisher"]), EpubMetadataError);
+  }
+  for (const rich of [doc.createElementNS(OPF, "span"), doc.createCDATASection("other"), doc.createTextNode("second value")]) {
+    const ambiguous = makeDoc();
+    const timestamp = ambiguous.querySelector(selector)!;
+    timestamp.append(ambiguous.createComment("delimiter"), rich);
+    const original = readEpubEditableMetadata(ambiguous, "3.0");
+    assert.throws(() => applyEpubMetadataChanges(ambiguous, original, { publisher: "New publisher" }), /ambiguous markup/);
+  }
+});
+
 test("displays the first ambiguous language title and permits unrelated metadata edits", () => {
   const doc = fixture(`
     <dc:title xmlns:dc="${DC}" id="english" xml:lang="en">English title</dc:title>

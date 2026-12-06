@@ -1,7 +1,7 @@
 import {
-  detectAo3AccessGate,
+  describeAo3AccessGate,
   discoverAo3Manifest,
-  extractAo3ChapterSections,
+  inspectAo3Response,
   isAo3Host,
   normalizeAo3WorkUrl,
   parseAo3Chapter,
@@ -209,22 +209,6 @@ function toExistingSet(existing?: Set<string> | string[]): Set<string> {
   return existing instanceof Set ? new Set(existing) : new Set(existing);
 }
 
-function describeGateError(gate: "login-required" | "adult-consent" | "not-found", url: string): Error {
-  if (gate === "login-required") {
-    return new Error(
-      `This AO3 work (${url}) requires an AO3 login or is restricted. FanFicBinder only supports publicly accessible works. ` +
-        "Open the chapter in your browser and use Manual Entry instead.",
-    );
-  }
-  if (gate === "adult-consent") {
-    return new Error(
-      "This AO3 work shows an adult-content warning that could not be confirmed automatically. " +
-        "Open it once in your browser, then try again, or use Manual Entry.",
-    );
-  }
-  return new Error("That AO3 work was not found. Check the URL and try again.");
-}
-
 /**
  * Fetch the work page and build a deterministic chapter manifest.
  * Falls back to a single-chapter manifest when the page has chapter content
@@ -241,10 +225,8 @@ export async function fetchAo3WorkManifest(workUrl: string, fetchHtml: HtmlFetch
   const html = typeof result === "string" ? result : result.content;
   const effectiveUrl = typeof result === "string" ? canonical : result.effectiveUrl;
 
-  const gate = detectAo3AccessGate(html);
-  if (gate) throw describeGateError(gate, canonical);
-
-  const { manifest, incomplete } = discoverAo3Manifest(html, effectiveUrl);
+  const { manifest, incomplete, gate } = discoverAo3Manifest(html, effectiveUrl);
+  if (gate) throw describeAo3AccessGate(gate, canonical);
   if (manifest) return manifest;
   if (incomplete) {
     throw new Error("AO3 shows this work has multiple chapters, but its chapter list could not be verified. Use Fetch Chapter for one chapter or Manual Entry.");
@@ -361,21 +343,27 @@ export async function importAo3WorkChapters(
       const effectiveUrl = typeof fetched === "string" ? ref.url : fetched.effectiveUrl;
       validateEffectiveAo3Url(effectiveUrl, workId);
 
-      const gate = detectAo3AccessGate(html);
-      if (gate) throw describeGateError(gate, ref.url);
+      const { gate, sections } = inspectAo3Response(html, workId);
+      if (gate) throw describeAo3AccessGate(gate, ref.url);
 
-      const sections = extractAo3ChapterSections(html, workId);
       const identifiedSections = sections.filter((section) => section.chapterId !== null);
       const matchingSections = identifiedSections.filter((section) => section.chapterId === ref.id);
       let section = matchingSections.length === 1 ? matchingSections[0] : undefined;
+      const responseChapterId = parseAo3ChapterId(effectiveUrl, workId);
+      if (responseChapterId && responseChapterId !== ref.id) {
+        throw new Error(
+          "AO3 returned a different chapter than the saved manifest. Run chapter detection again or use Manual Entry.",
+        );
+      }
       if (!section && identifiedSections.length === 0 && sections.length === 1) {
-        const responseChapterId = effectiveUrl.match(/\/chapters\/(\d+)(?:[/?#]|$)/i)?.[1];
-        if (responseChapterId === ref.id || manifest.chapters.length === 1) section = sections[0];
+        if (responseChapterId === ref.id || (manifest.chapters.length === 1 && !responseChapterId)) {
+          section = sections[0];
+        }
       }
       if (!section) {
         throw new Error(
           "The AO3 response did not contain a verifiable match for chapter " + ref.id +
-            ". Resume the import to retry this chapter.",
+            ". Resume the import to retry this chapter or use Manual Entry if you can access the text.",
         );
       }
 

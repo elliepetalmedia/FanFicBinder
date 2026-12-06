@@ -4,6 +4,7 @@ import { JSDOM } from "jsdom";
 import JSZip from "jszip";
 import { createEpubBlob } from "../client/src/lib/exporters/epub";
 import { createReaderModeHTML } from "../client/src/lib/exporters/readerHtml";
+import { countChapterWords } from "../client/src/lib/chapter";
 import { createProxyRouteHandler } from "../server/routes";
 import { createHandler } from "../functions/proxy.js";
 import {
@@ -357,6 +358,7 @@ test("blocks Royal Road direct, sequence, cached-client, and redirect fetches be
   assert.equal((await netlify.json()).kind, "permanent");
   const express = createExpressResponse();
   await createProxyRouteHandler(fetchWithMocks, () => false)({
+    method: "GET",
     ip: "test-blocked-source",
     socket: { remoteAddress: "test-blocked-source" },
     protocol: "https",
@@ -412,6 +414,155 @@ test("client proxy strips fragments, preserves queries, and resolves content fro
   }
 });
 
+test("AO3 chapter fetch validates local HTML responses before queueing or export", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalParser = globalThis.DOMParser;
+  const dom = new JSDOM();
+  Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: dom.window.DOMParser });
+
+  const workUrl = "https://archiveofourown.org/works/700";
+  const chapterUrl = `${workUrl}/chapters/101`;
+  const aliasUrl = "https://archiveofourown.org/chapters/101";
+  const chapter2Url = `${workUrl}/chapters/102`;
+  const loginUrl = `${workUrl}/chapters/201`;
+  const adultUrl = `${workUrl}/chapters/202`;
+  const staleUrl = `${workUrl}/chapters/301`;
+  const crossSiteUrl = `${workUrl}/chapters/302`;
+  const genericUrl = "https://story.example/redirect-to-ao3";
+  const profileUrl = "https://archiveofourown.org/users/reader/pseuds/reader";
+  const ao3Chapter = (id: string, title: string, prose: string, nextId?: string) => `
+    <!doctype html><html lang="en"><body><div id="main">
+      <div class="work" id="work_700">
+        <ul class="work navigation actions">${nextId ? `<li class="chapter next"><a href="/works/700/chapters/${nextId}">Next Chapter</a></li>` : ""}</ul>
+        <div id="work-skin"><div id="workskin"><div id="chapters">
+          <div class="chapter" id="chapter-${id}">
+            <div class="chapter preface"><h3 class="title"><a href="/works/700/chapters/${id}">${title}</a></h3></div>
+            <div class="userstuff"><p>${prose}</p></div>
+          </div>
+        </div></div></div>
+      </div>
+    </div></body></html>`;
+  const loginGate = `<!doctype html><html><body><div id="main"><h2 class="heading">Log In</h2><p>This work is only available to registered users.</p><p>Please log in to access this work.</p></div></body></html>`;
+  const adultGate = `<!doctype html><html><body><div id="main"><h2 class="heading">This work could have adult content. You must be 18 or older to read this.</h2><p>Please confirm that you are allowed to view the work.</p><a href="/works/700?view_adult=true">I agree to the terms</a></div></body></html>`;
+  const userPageProse = "A user profile that should remain available to the ordinary readable page extractor. ".repeat(8);
+  const responses = new Map<string, { body: string; effectiveUrl: string }>([
+    [workUrl, { body: ao3Chapter("101", "First Chapter", "Genuine AO3 story prose is queued and exported.", "102"), effectiveUrl: chapterUrl }],
+    [aliasUrl, { body: ao3Chapter("101", "First Chapter", "AO3 chapter URL alias resolves to the same chapter."), effectiveUrl: chapterUrl }],
+    [chapter2Url, { body: ao3Chapter("102", "Second Chapter", "The second chapter follows the validated AO3 next link."), effectiveUrl: chapter2Url }],
+    [loginUrl, { body: loginGate, effectiveUrl: loginUrl }],
+    [adultUrl, { body: adultGate, effectiveUrl: adultUrl }],
+    [staleUrl, { body: ao3Chapter("302", "New Chapter", "A stale explicit chapter response."), effectiveUrl: `${workUrl}/chapters/302` }],
+    [crossSiteUrl, { body: `<article><h1>Generic redirected page</h1><p>${"This page must never be imported as AO3 chapter prose. ".repeat(8)}</p></article>`, effectiveUrl: "https://story.example/readable" }],
+    [genericUrl, { body: ao3Chapter("101", "Unexpected AO3 Chapter", "This response must not be treated as the requested generic story."), effectiveUrl: chapterUrl }],
+    [profileUrl, { body: `<html><body><main><article><h1>Reader Profile</h1><p>${userPageProse}</p></article></main></body></html>`, effectiveUrl: profileUrl }],
+  ]);
+
+  globalThis.fetch = async (input) => {
+    const proxyRequest = new URL(String(input), "https://fanficbinder.example");
+    const sourceUrl = proxyRequest.searchParams.get("url");
+    assert.ok(sourceUrl, "client request includes its source URL");
+    const fixture = responses.get(sourceUrl);
+    assert.ok(fixture, `local AO3 fixture exists for ${sourceUrl}`);
+    return new Response(fixture.body, {
+      headers: { "X-Source-Url": fixture.effectiveUrl, "X-Source-Kind": "html" },
+    });
+  };
+
+  try {
+    const queued: Array<{ id: string; title: string; content: string; wordCount: number; sourceUrl: string }> = [];
+    const sequence = await fetchChapterSequence({
+      firstUrl: workUrl,
+      fetchChapter: (url, signal) => mockFetchUrl(url, { signal, maxPacerWaitMs: 60_000 }),
+      onChapter: (chapter) => queued.push({
+        id: `queued-${queued.length + 1}`,
+        title: chapter.title,
+        content: chapter.content,
+        wordCount: 0,
+        sourceUrl: chapter.effectiveUrl,
+      }),
+    });
+    assert.equal(sequence.stopReason, "complete");
+    assert.equal(queued.length, 2);
+    assert.equal(queued[0].title, "First Chapter");
+    assert.match(queued[0].content, /Genuine AO3 story prose/);
+    assert.equal(queued[1].title, "Second Chapter");
+    assert.match(queued[1].content, /validated AO3 next link/);
+    const readerExport = createReaderModeHTML(queued, { title: "AO3 Fixture Work", author: "Fixture Author" });
+    assert.match(readerExport, /Genuine AO3 story prose is queued and exported/);
+    assert.match(readerExport, /second chapter follows the validated AO3 next link/);
+
+    await assert.rejects(mockFetchUrl(loginUrl, { maxPacerWaitMs: 60_000 }), /requires an AO3 login/i);
+    await assert.rejects(mockFetchUrl(adultUrl, { maxPacerWaitMs: 60_000 }), /adult-content/i);
+    await assert.rejects(mockFetchUrl(staleUrl, { maxPacerWaitMs: 60_000 }), /different chapter/i);
+    await assert.rejects(mockFetchUrl(crossSiteUrl, { maxPacerWaitMs: 60_000 }), /AO3 URL does not match/i);
+    await assert.rejects(mockFetchUrl(genericUrl, { maxPacerWaitMs: 60_000 }), /AO3 URL does not match/i);
+
+    const alias = await mockFetchUrl(aliasUrl, { maxPacerWaitMs: 60_000 });
+    assert.equal(alias.effectiveUrl, chapterUrl);
+    assert.match(alias.content, /alias resolves to the same chapter/);
+    const profile = await mockFetchUrl(profileUrl, { maxPacerWaitMs: 60_000 });
+    assert.match(profile.content, /ordinary readable page extractor/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalParser) Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: originalParser });
+    else delete (globalThis as { DOMParser?: unknown }).DOMParser;
+    dom.window.close();
+  }
+});
+
+test("generic HTML extraction prunes hidden text but retains visible descendants for both exports and counts", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalParser = globalThis.DOMParser;
+  const dom = new JSDOM();
+  Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: dom.window.DOMParser });
+  const requestedUrl = "https://story.example/visibility-hidden-root";
+  const effectiveUrl = "https://story.example/final/visibility-hidden-root";
+  const hiddenProse = "INVISIBLE PROSE MUST NOT LEAK INTO THE CHAPTER. ".repeat(8);
+  const visibleProse = "VISIBLE DESCENDANT PROSE BELONGS IN THE EXTRACTED CHAPTER. ".repeat(8);
+  const html = `<!doctype html><html><head><title>Visibility Regression</title></head><body><article>
+    <div style="visibility:hidden"><p>${hiddenProse}</p><a href="next-chapter">Next Chapter</a>
+      <div style="visibility:visible"><p>${visibleProse}</p></div>
+    </div>
+  </article></body></html>`;
+  globalThis.fetch = async () => new Response(html, {
+    headers: { "X-Source-Url": effectiveUrl, "X-Source-Kind": "html" },
+  });
+
+  try {
+    const imported = await mockFetchUrl(requestedUrl, { maxPacerWaitMs: 60_000 });
+    assert.equal(imported.nextUrl, "https://story.example/final/next-chapter");
+    assert.doesNotMatch(imported.content, /INVISIBLE PROSE MUST NOT LEAK/);
+    assert.match(imported.content, /VISIBLE DESCENDANT PROSE BELONGS/);
+
+    const expectedWords = countChapterWords(`<p>${visibleProse}</p>`);
+    const chapterWords = countChapterWords(imported.content);
+    assert.equal(chapterWords, expectedWords);
+    const chapter = {
+      id: "visibility-regression",
+      title: imported.title,
+      content: imported.content,
+      wordCount: chapterWords,
+      sourceUrl: imported.effectiveUrl,
+    };
+    const reader = createReaderModeHTML([chapter], { title: "Visibility Regression", author: "Fixture Author" });
+    assert.doesNotMatch(reader, /INVISIBLE PROSE MUST NOT LEAK/);
+    assert.match(reader, /VISIBLE DESCENDANT PROSE BELONGS/);
+
+    const epubBlob = await createEpubBlob([chapter], { title: "Visibility Regression", author: "Fixture Author" });
+    const epub = await JSZip.loadAsync(await epubBlob.arrayBuffer());
+    const epubChapter = epub.file("OEBPS/chapter_1.xhtml");
+    assert.ok(epubChapter);
+    const epubContent = await epubChapter.async("string");
+    assert.doesNotMatch(epubContent, /INVISIBLE PROSE MUST NOT LEAK/);
+    assert.match(epubContent, /VISIBLE DESCENDANT PROSE BELONGS/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalParser) Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: originalParser });
+    else delete (globalThis as { DOMParser?: unknown }).DOMParser;
+    dom.window.close();
+  }
+});
+
 test("Netlify and Express proxy adapters preserve source URL and structured throttle responses", async () => {
   const netlify = createHandler(async () => ({
     content: "<main>story</main>",
@@ -420,6 +571,7 @@ test("Netlify and Express proxy adapters preserve source URL and structured thro
   const netlifySuccess = await netlify(new Request("https://fanficbinder.example/api/proxy?url=https://story.example/start"));
   assert.equal(await netlifySuccess.text(), "<main>story</main>");
   assert.equal(netlifySuccess.headers.get("x-source-url"), "https://story.example/final?chapter=3");
+  assert.equal(netlifySuccess.headers.get("x-source-kind"), "html");
   assert.equal(netlifySuccess.headers.get("cache-control"), "no-store");
   assert.equal(netlifySuccess.headers.get("content-security-policy"), "default-src 'none'; sandbox");
 
@@ -436,6 +588,7 @@ test("Netlify and Express proxy adapters preserve source URL and structured thro
     content: "<main>story</main>",
     effectiveUrl: "https://story.example/final?chapter=3",
   }))({
+    method: "GET",
     ip: "test-effective-url",
     socket: { remoteAddress: "test-effective-url" },
     protocol: "https",
@@ -447,12 +600,14 @@ test("Netlify and Express proxy adapters preserve source URL and structured thro
   assert.equal(expressSuccess.statusCode, 200);
   assert.equal(expressSuccess.body, "<main>story</main>");
   assert.equal(expressSuccess.headers["x-source-url"], "https://story.example/final?chapter=3");
+  assert.equal(expressSuccess.headers["x-source-kind"], "html");
   assert.equal(expressSuccess.headers["cache-control"], "no-store");
   assert.equal(expressSuccess.headers["content-security-policy"], "default-src 'none'; sandbox");
   assert.equal(expressSuccess.headers["x-content-type-options"], "nosniff");
 
   const expressError = createExpressResponse();
   await createProxyRouteHandler(async () => { throw upstreamError; }, () => false)({
+    method: "GET",
     ip: "test-upstream-error",
     socket: { remoteAddress: "test-upstream-error" },
     protocol: "https",
@@ -470,6 +625,7 @@ test("Netlify and Express proxy adapters preserve source URL and structured thro
 
   const expressLocalLimit = createExpressResponse();
   await createProxyRouteHandler(async () => { throw new Error("unexpected fetch"); }, () => true)({
+    method: "GET",
     ip: "test-local-limit",
     socket: { remoteAddress: "test-local-limit" },
     protocol: "https",
@@ -487,6 +643,71 @@ test("Netlify and Express proxy adapters preserve source URL and structured thro
     error: "Too many proxy requests. Try again shortly.",
     kind: "local_rate_limit",
   });
+});
+
+test("Express proxy rejects HEAD and invalid request metadata before fetching", async () => {
+  let fetchCalls = 0;
+  const handler = createProxyRouteHandler(async () => {
+    fetchCalls += 1;
+    return { content: "story", effectiveUrl: "https://story.example/chapter", sourceKind: "html" };
+  }, () => false);
+  const request = (overrides: Record<string, unknown> = {}) => ({
+    method: "GET",
+    ip: "test-proxy-method",
+    socket: { remoteAddress: "test-proxy-method" },
+    protocol: "https",
+    get: () => "fanficbinder.example",
+    originalUrl: "/api/proxy?url=https%3A%2F%2Fstory.example%2Fchapter",
+    headers: {},
+    query: { url: "https://story.example/chapter" },
+    ...overrides,
+  });
+
+  const netlifyHead = await createHandler(async () => {
+    fetchCalls += 1;
+    return { content: "story", effectiveUrl: "https://story.example/chapter" };
+  })(new Request("https://fanficbinder.example/api/proxy?url=https%3A%2F%2Fstory.example%2Fchapter", { method: "HEAD" }));
+  assert.equal(netlifyHead.status, 405);
+  assert.equal(netlifyHead.headers.get("allow"), "GET");
+
+  const head = createExpressResponse();
+  await handler(request({ method: "HEAD" }) as never, head.response as never, () => undefined);
+  assert.equal(head.statusCode, 405);
+  assert.equal(head.headers.allow, "GET");
+  assert.deepEqual(head.body, { error: "Only GET requests are supported." });
+
+  const invalidHost = createExpressResponse();
+  await handler(request({ get: () => "bad host" }) as never, invalidHost.response as never, () => undefined);
+  assert.equal(invalidHost.statusCode, 400);
+  assert.deepEqual(invalidHost.body, { error: "The proxy request URL or host is invalid.", kind: "permanent" });
+
+  const invalidOrigin = createExpressResponse();
+  await handler(request({ headers: { origin: "https://fanficbinder.example/path" } }) as never,
+    invalidOrigin.response as never, () => undefined);
+  assert.equal(invalidOrigin.statusCode, 400);
+  assert.deepEqual(invalidOrigin.body, { error: "The proxy request origin is invalid.", kind: "permanent" });
+  assert.equal(fetchCalls, 0);
+
+  const trustedTlsTerminator = createExpressResponse();
+  await handler(request({
+    headers: {
+      origin: "https://fanficbinder.example",
+      "x-forwarded-host": "untrusted.example",
+      "x-forwarded-proto": "http",
+    },
+  }) as never, trustedTlsTerminator.response as never, () => undefined);
+  assert.equal(trustedTlsTerminator.statusCode, 200);
+  assert.equal(fetchCalls, 1, "the route uses Express's configured protocol and Host authority, not forwarded headers");
+
+  const unexpectedError = new Error("unexpected handler failure");
+  let routedError: unknown;
+  await createProxyRouteHandler(async () => { throw unexpectedError; }, () => false)(
+    request() as never,
+    createExpressResponse().response as never,
+    (error) => { routedError = error; },
+  );
+  assert.equal(routedError, unexpectedError);
+  assert.equal(fetchCalls, 1);
 });
 
 test("proxy decodes bounded response bytes using charset headers, BOMs, and HTML declarations", async () => {
@@ -521,6 +742,7 @@ test("proxy decodes bounded response bytes using charset headers, BOMs, and HTML
 
   const express = createExpressResponse();
   await createProxyRouteHandler(async () => decoded, () => false)({
+    method: "GET",
     ip: "test-encoded-response",
     socket: { remoteAddress: "test-encoded-response" },
     protocol: "https",
@@ -647,6 +869,114 @@ test("Windows-1252 generic import preserves exact prose in EPUB and Reader HTML 
     const chapterHtml = await chapterFile.async("string");
     const epubText = new JSDOM(chapterHtml, { contentType: "application/xhtml+xml" }).window.document.body.textContent;
     assert.ok(epubText?.includes("“café”"));
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalParser) Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: originalParser });
+    else delete (globalThis as typeof globalThis & { DOMParser?: typeof DOMParser }).DOMParser;
+    if (originalSerializer) Object.defineProperty(globalThis, "XMLSerializer", { configurable: true, value: originalSerializer });
+    else delete (globalThis as typeof globalThis & { XMLSerializer?: typeof XMLSerializer }).XMLSerializer;
+    dom.window.close();
+  }
+});
+
+test("text/plain proxy content stays inert and preserves paragraphs through both exports", async () => {
+  const sourceUrl = "https://story.example/chapter-1.txt?edition=2";
+  const prose = "<tag> & A & B\r\ncontinued line\r\n\rSecond paragraph [with brackets] & src=\"/src/main.tsx\" & <end>";
+  const fetched = await fetchReadableContent(sourceUrl, {
+    lookup: async () => [{ address: "8.8.8.8", family: 4 }],
+    request: async () => ({
+      status: 200,
+      data: Buffer.from(prose, "utf8"),
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    }) as never,
+  });
+  assert.equal(fetched.sourceKind, "plain-text");
+  assert.equal(fetched.content, prose);
+
+  const requestUrl = "https://fanficbinder.example/api/proxy?url=" + encodeURIComponent(sourceUrl);
+  const netlify = await createHandler(async () => fetched)(new Request(requestUrl));
+  assert.equal(netlify.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(netlify.headers.get("cache-control"), "no-store");
+  assert.equal(netlify.headers.get("x-source-kind"), "plain-text");
+  assert.equal(netlify.headers.get("x-source-url"), sourceUrl);
+  assert.equal(await netlify.text(), prose);
+
+  const express = createExpressResponse();
+  await createProxyRouteHandler(async () => fetched, () => false)({
+    method: "GET",
+    ip: "test-plain-text-source-kind",
+    socket: { remoteAddress: "test-plain-text-source-kind" },
+    protocol: "https",
+    get: () => "fanficbinder.example",
+    originalUrl: "/api/proxy?url=" + encodeURIComponent(sourceUrl),
+    headers: {},
+    query: { url: sourceUrl },
+  } as never, express.response as never, () => undefined);
+  assert.equal(express.statusCode, 200);
+  assert.equal(express.headers["content-type"], "text/plain; charset=utf-8");
+  assert.equal(express.headers["x-source-kind"], "plain-text");
+  assert.equal(express.body, prose);
+
+  const originalFetch = globalThis.fetch;
+  const originalParser = globalThis.DOMParser;
+  const originalSerializer = globalThis.XMLSerializer;
+  const dom = new JSDOM("", { url: "https://fanficbinder.example" });
+  try {
+    Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: dom.window.DOMParser });
+    Object.defineProperty(globalThis, "XMLSerializer", { configurable: true, value: dom.window.XMLSerializer });
+    globalThis.fetch = async (input, init) => {
+      const proxyUrl = input instanceof Request
+        ? input.url
+        : new URL(String(input), "https://fanficbinder.example").toString();
+      if (new URL(proxyUrl).searchParams.get("url") === "https://story.example/legacy.html") {
+        return new Response("<article><p>Legacy adapter HTML survives.</p></article>", {
+          headers: { "x-source-url": "https://story.example/legacy.html" },
+        });
+      }
+      return createHandler(async () => fetched)(new Request(proxyUrl, init));
+    };
+    const imported = await mockFetchUrl(sourceUrl);
+    assert.equal(imported.title, "chapter 1");
+    assert.equal(imported.effectiveUrl, sourceUrl);
+    assert.equal(imported.content,
+      "<p>&lt;tag&gt; &amp; A &amp; B<br />continued line</p><p>Second paragraph [with brackets] &amp; src=&quot;/src/main.tsx&quot; &amp; &lt;end&gt;</p>");
+    await assert.rejects(
+      mockFetchUrl("https://archiveofourown.org/works/12345/chapters/67890"),
+      /AO3 did not return an HTML chapter\. Use Manual Entry/,
+    );
+    const legacyImported = await mockFetchUrl("https://story.example/legacy.html");
+    assert.match(legacyImported.content, /Legacy adapter HTML survives\./);
+
+    const chapters = [{
+      id: "plain-text-chapter",
+      title: imported.title,
+      content: imported.content,
+      wordCount: 9,
+      sourceUrl: imported.effectiveUrl,
+    }];
+    const metadata = { title: "Plain Text Import", author: "Test Author" };
+    const readerHtml = createReaderModeHTML(chapters, metadata);
+    const readerDocument = new JSDOM(readerHtml).window.document;
+    const readerChapter = readerDocument.querySelector(".chapter");
+    assert.equal(readerChapter?.querySelectorAll("p").length, 2);
+    assert.equal(readerChapter?.querySelectorAll("p")[0].querySelectorAll("br").length, 1);
+    assert.equal(readerChapter?.querySelectorAll("p")[0].textContent, "<tag> & A & Bcontinued line");
+    assert.equal(readerChapter?.querySelectorAll("p")[1].textContent,
+      'Second paragraph [with brackets] & src="/src/main.tsx" & <end>');
+
+    const epubBlob = await createEpubBlob(chapters, metadata);
+    const archive = await JSZip.loadAsync(await epubBlob.arrayBuffer());
+    const chapterFile = archive.file("OEBPS/chapter_1.xhtml");
+    assert.ok(chapterFile);
+    const chapterHtml = await chapterFile.async("string");
+    const epubDocument = new JSDOM(chapterHtml, { contentType: "application/xhtml+xml" }).window.document;
+    assert.equal(epubDocument.querySelectorAll("p").length, 2);
+    assert.equal(epubDocument.querySelectorAll("p")[0].querySelectorAll("br").length, 1);
+    assert.equal(epubDocument.querySelectorAll("p")[0].textContent, "<tag> & A & Bcontinued line");
+    assert.equal(epubDocument.querySelectorAll("p")[1].textContent,
+      'Second paragraph [with brackets] & src="/src/main.tsx" & <end>');
+    assert.equal(readerChapter?.querySelector("tag"), null);
+    assert.equal(epubDocument.querySelector("tag"), null);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalParser) Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: originalParser });

@@ -98,28 +98,15 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .tools-nav-link {
-    animation: tools-nav-glow 1.6s ease-out;
+    animation: tools-nav-glow 7s ease-in-out infinite;
   }
 }
 
 @keyframes tools-nav-glow {
-  45% {
-    box-shadow: 0 0 0 3px hsl(var(--primary) / 0.18);
+  0%, 100% {
+    box-shadow: 0 0 0 0 hsl(var(--primary) / 0);
   }
-}
-
-/* Override the widget's inline stylesheet without clipping its cup or label. */
-.kofi-support a.kofi-button {
-  box-sizing: border-box;
-  height: 30px !important;
-  line-height: 26px !important;
-}
-
-.kofi-support span.kofitext {
-  line-height: 26px !important;
-}
-
-.kofi-support .btn-container {
-  height: 30px;
-  vertical-align: top;
+  50% {
+    box-shadow: 0 0 8px 4px hsl(var(--primary) / 0.22);
+  }
 }

@@ -1,5 +1,6 @@
 import type { ChapterRef, SourceAdapter, WorkManifest, WorkMetadata } from "./types";
 import { normalizeLanguageTag } from "@/lib/chapter";
+import { pruneHiddenContent } from "@/lib/content/visibility";
 
 /**
  * AO3 source adapter (public works only).
@@ -24,6 +25,10 @@ export function isAo3Host(url: string): boolean {
 /** Matches /works/{id} and chapter URLs belonging to a work. */
 export function isAo3WorkUrl(url: string): boolean {
   return isAo3Host(url) && parseAo3WorkId(url) !== null;
+}
+
+export function isAo3ChapterSourceUrl(url: string): boolean {
+  return isAo3Host(url) && (parseAo3WorkId(url) !== null || /^\/chapters\/\d+\/?$/i.test(new URL(url).pathname));
 }
 
 export function parseAo3WorkId(url: string): string | null {
@@ -109,10 +114,13 @@ function parseAo3Language(value: string | null | undefined): string | null {
 /** Public metadata: work title, ordered authors, and a recognized source language. */
 export function parseAo3Metadata(html: string): { title: string; author: string; authors: string[]; language: string | null } | null {
   if (!html || typeof html !== "string") return null;
-
   const document = parseDocument(html);
-  const title = document?.querySelector("#workskin .preface h2.title, h2.title.heading, h2.title")?.textContent?.trim() ?? "";
-  const byline = document?.querySelector("#workskin .preface h3.byline, h3.byline") ?? null;
+  return document ? parseAo3MetadataDocument(document) : null;
+}
+
+function parseAo3MetadataDocument(document: Document): { title: string; author: string; authors: string[]; language: string | null } | null {
+  const title = document.querySelector("#workskin .preface h2.title, h2.title.heading, h2.title")?.textContent?.trim() ?? "";
+  const byline = document.querySelector("#workskin .preface h3.byline, h3.byline") ?? null;
   if (!title) return null;
 
   const authors = parseAo3Authors(byline);
@@ -124,19 +132,61 @@ export function parseAo3Metadata(html: string): { title: string; author: string;
 
 export type Ao3AccessGate = "login-required" | "adult-consent" | "not-found" | null;
 
-/** Detect gates we must NOT bypass (login walls) vs actionable states. */
+function normalizedText(element: Element | null): string {
+  return element?.textContent?.replace(/\s+/g, " ").trim().toLocaleLowerCase() ?? "";
+}
+
+/** Detect interstitials from AO3's page structure, without scanning story prose or confirmation links. */
 export function detectAo3AccessGate(html: string): Ao3AccessGate {
   if (!html || typeof html !== "string") return null;
-  if (/only available to (registered|logged-in|archive) users/i.test(html)) return "login-required";
-  if (/this work is part of an unrevealed collection/i.test(html)) return "login-required";
-  if (/log in to (view|access)/i.test(html) && /restricted/i.test(html)) return "login-required";
-  if (/this work could have adult content/i.test(html)) {
-    return /view_adult=true|i am (over|an adult)|i agree/i.test(html) ? null : "adult-consent";
+  const document = parseDocument(html);
+  return document ? detectAo3AccessGateDocument(document) : null;
+}
+
+function detectAo3AccessGateDocument(document: Document): Ao3AccessGate {
+  const main = document.querySelector("#main");
+  if (!main) return null;
+
+  const gateElements = Array.from(main.querySelectorAll(
+    "h1, h2, h3, .flash, .notice, .error, [role='alert']",
+  )).filter((element) => !element.closest("#workskin, .chapter, .preface, .summary, .notes, .userstuff"));
+  const gateText = gateElements.map((element) => normalizedText(element)).join(" ");
+  const heading = normalizedText(gateElements.find((element) => element.matches("h1, h2, h3")) ?? null);
+  const hasStory = Boolean(main.querySelector("#workskin, #chapters > .chapter"));
+
+  if (/this work could have adult content/.test(gateText)) return "adult-consent";
+  if (/work not found|this work has been deleted|404/.test(heading)) return "not-found";
+
+  const loginHeading = /log in|restricted work|restricted/i.test(heading);
+  const loginNotice = gateElements.some((element) =>
+    element.matches(".flash, .notice, .error, [role='alert']"),
+  );
+  if (
+    !hasStory && (loginHeading || loginNotice) &&
+    (/only available to (registered|logged-in|archive) users/.test(normalizedText(main)) ||
+      /this work is part of an unrevealed collection/.test(gateText) ||
+      (/log in to (view|access)/.test(normalizedText(main)) && /restricted/.test(normalizedText(main))))
+  ) {
+    return "login-required";
   }
-  if (/work not found|this work has been deleted|404/i.test(html) && !/chapter/i.test(html)) {
-    return "not-found";
-  }
+
   return null;
+}
+
+export function describeAo3AccessGate(gate: Exclude<Ao3AccessGate, null>, url: string): Error {
+  if (gate === "login-required") {
+    return new Error(
+      `This AO3 work (${url}) requires an AO3 login or is restricted. FanFicBinder only supports publicly accessible works. ` +
+        "If you can access the chapter, use Manual Entry to add it.",
+    );
+  }
+  if (gate === "adult-consent") {
+    return new Error(
+      "This AO3 work shows an adult-content warning that the separate chapter fetch cannot confirm. " +
+        "If you can access the chapter, use Manual Entry to add it.",
+    );
+  }
+  return new Error("That AO3 work was not found. Check the URL and try again.");
 }
 
 function parseAo3ChapterIdentity(raw: string, expectedWorkId?: string): { workId: string; chapterId: string } | null {
@@ -208,13 +258,16 @@ function publishedChapterCount(scope: Element | null): number | null {
 interface Ao3Discovery {
   manifest: WorkManifest | null;
   incomplete: boolean;
+  gate: Ao3AccessGate;
 }
 
 /** Discover the ordered published chapters from AO3's work-header layouts. */
 export function discoverAo3Manifest(html: string, effectiveUrl: string): Ao3Discovery {
   const workId = parseAo3WorkId(effectiveUrl);
   const document = parseDocument(html);
-  if (!workId || !isAo3Host(effectiveUrl) || !document) return { manifest: null, incomplete: false };
+  if (!workId || !isAo3Host(effectiveUrl) || !document) return { manifest: null, incomplete: false, gate: null };
+  const gate = detectAo3AccessGateDocument(document);
+  if (gate) return { manifest: null, incomplete: false, gate };
 
   const work = workHeader(document);
   const navigation = workHeaderNavigation(work);
@@ -226,7 +279,12 @@ export function discoverAo3Manifest(html: string, effectiveUrl: string): Ao3Disc
   const multi = (publishedCount ?? 0) > 1 || Boolean(
     chapterIndex || navigation?.querySelector(":scope > li.chapter:is(.next, .previous, .entire, .bychapter)")
   );
-  const sections = options.length ? [] : extractAo3ChapterSections(html, workId);
+  const sections = extractAo3ChapterSectionsDocument(document, workId);
+  const currentBodyMatches = !currentChapter || sections.some((section) => section.chapterId === currentChapter) ||
+    (sections.length === 1 && sections[0].chapterId === null);
+  if (sections.length === 0 || !currentBodyMatches) {
+    return { manifest: null, incomplete: multi || Boolean(currentChapter), gate: null };
+  }
   const references = options.length > 0 ? options.map((option) => ({
     ref: resolveAo3ChapterReference(option.getAttribute("value") ?? "", workId),
     title: option.textContent?.trim().replace(/^\d+\.\s*/, "") ?? "",
@@ -260,10 +318,10 @@ export function discoverAo3Manifest(html: string, effectiveUrl: string): Ao3Disc
     || (multi && ids.length < 2)) {
     const otherChaptersPossible = Boolean(work && currentChapter && publishedCount === null)
       || wrappers.some((wrapper) => /^chapter-[2-9]$|^chapter-[1-9]\d+$/.test(wrapper.id));
-    return { manifest: null, incomplete: multi || otherChaptersPossible || sections.length > 1 };
+    return { manifest: null, incomplete: multi || otherChaptersPossible || sections.length > 1, gate: null };
   }
 
-  const meta = parseAo3Metadata(html);
+  const meta = parseAo3MetadataDocument(document);
   const canonical = normalizeAo3WorkUrl(effectiveUrl);
   const metadata: WorkMetadata = {
     title: meta?.title || `AO3 Work ${workId}`,
@@ -281,7 +339,7 @@ export function discoverAo3Manifest(html: string, effectiveUrl: string): Ao3Disc
     order: index + 1,
   }] : []);
 
-  return { manifest: { metadata, chapters }, incomplete: false };
+  return { manifest: { metadata, chapters }, incomplete: false, gate: null };
 }
 
 export function parseAo3Manifest(html: string, workUrl: string): WorkManifest | null {
@@ -294,6 +352,23 @@ export interface Ao3ChapterSection {
   content: string;
 }
 
+export interface Ao3ResponseInspection {
+  gate: Ao3AccessGate;
+  sections: Ao3ChapterSection[];
+}
+
+/** Parse an AO3 response once to detect an access page and extract verified story bodies. */
+export function inspectAo3Response(html: string, expectedWorkId?: string): Ao3ResponseInspection {
+  if (!html || typeof html !== "string") return { gate: null, sections: [] };
+  const document = parseDocument(html);
+  if (!document) return { gate: null, sections: [] };
+  const gate = detectAo3AccessGateDocument(document);
+  return {
+    gate,
+    sections: gate ? [] : extractAo3ChapterSectionsDocument(document, expectedWorkId),
+  };
+}
+
 function isExcludedChapterBody(element: Element, chapter: Element): boolean {
   for (let parent = element.parentElement; parent && parent !== chapter; parent = parent.parentElement) {
     if (["preface", "notes", "summary", "comment", "comments"].some((name) => parent.classList.contains(name))) return true;
@@ -302,9 +377,10 @@ function isExcludedChapterBody(element: Element, chapter: Element): boolean {
 }
 
 export function extractAo3ChapterSections(html: string, expectedWorkId?: string): Ao3ChapterSection[] {
-  if (!html || typeof html !== "string") return [];
-  const document = parseDocument(html);
-  if (!document) return [];
+  return inspectAo3Response(html, expectedWorkId).sections;
+}
+
+function extractAo3ChapterSectionsDocument(document: Document, expectedWorkId?: string): Ao3ChapterSection[] {
   const workskin = document.querySelector("#workskin");
   const container = workskin ? workskin.querySelector(":scope > #chapters") : document.querySelector("#chapters");
   if (!container) return [];
@@ -323,10 +399,12 @@ export function extractAo3ChapterSections(html: string, expectedWorkId?: string)
       .find((candidate) => !isExcludedChapterBody(candidate, chapter));
     if (!body) continue;
     body.querySelector(":scope > h3.landmark.heading#work")?.remove();
+    const content = visibleStoryContent(body);
+    if (content === null) continue;
     sections.push({
       chapterId,
       title: titleElement?.textContent?.trim() || "Unknown Chapter",
-      content: body.innerHTML.trim(),
+      content,
     });
   }
 
@@ -335,8 +413,76 @@ export function extractAo3ChapterSections(html: string, expectedWorkId?: string)
   const body = Array.from(container.querySelectorAll(".userstuff"))
     .find((candidate) => !candidate.closest(".preface, .notes, .summary, .comment, .comments"));
   if (!body) return [];
+  const content = visibleStoryContent(body);
+  if (content === null) return [];
   const title = container.querySelector(".chapter.preface .title, .preface .title")?.textContent?.trim() || "Unknown Chapter";
-  return [{ chapterId: null, title, content: body.innerHTML.trim() }];
+  return [{ chapterId: null, title, content }];
+}
+
+function visibleStoryContent(body: Element): string | null {
+  const prose = body.cloneNode(true) as Element;
+  pruneHiddenContent(prose);
+  const text = prose.textContent?.replace(/\s+/g, " ").trim() ?? "";
+  if (!text && !prose.querySelector("img")) return null;
+  return prose.innerHTML.trim();
+}
+
+export interface ValidatedAo3ChapterResponse {
+  section: Ao3ChapterSection;
+  chapterId: string | null;
+  nextUrl: string | null;
+}
+
+/** Validate one requested AO3 response before any generic article extraction runs. */
+export function parseAo3ChapterResponse(
+  html: string,
+  requestedUrl: string,
+  effectiveUrl: string,
+): ValidatedAo3ChapterResponse {
+  const document = parseDocument(html);
+  const gate = document ? detectAo3AccessGateDocument(document) : null;
+  if (gate) throw describeAo3AccessGate(gate, requestedUrl);
+  if (!document) {
+    throw new Error("AO3 returned a response that could not be checked for a chapter body. Use Manual Entry if you can access the text.");
+  }
+
+  const workId = parseAo3WorkId(effectiveUrl);
+  const requestedOnAo3 = isAo3Host(requestedUrl);
+  const requestedWorkId = requestedOnAo3 ? parseAo3WorkId(requestedUrl) : null;
+  const requestedChapterId = workId && requestedOnAo3 ? parseAo3ChapterId(requestedUrl, workId) : null;
+  if (!workId || !isAo3Host(effectiveUrl) || !requestedOnAo3 ||
+      (requestedWorkId !== workId && !(requestedWorkId === null && requestedChapterId))) {
+    throw new Error("The AO3 URL does not match the requested work.");
+  }
+
+  const effectiveChapterId = parseAo3ChapterId(effectiveUrl, workId);
+  if (requestedChapterId && effectiveChapterId && requestedChapterId !== effectiveChapterId) {
+    throw new Error("AO3 returned a different chapter than requested. Run chapter detection again or use Manual Entry.");
+  }
+  const expectedChapterId = effectiveChapterId ?? requestedChapterId;
+  const sections = extractAo3ChapterSectionsDocument(document, workId);
+  const identified = sections.filter((section) => section.chapterId !== null);
+  const matches = expectedChapterId
+    ? identified.filter((section) => section.chapterId === expectedChapterId)
+    : identified;
+  const section = matches.length === 1
+    ? matches[0]
+    : identified.length === 0 && sections.length === 1 &&
+        (effectiveChapterId !== null || requestedChapterId === null)
+      ? sections[0]
+      : undefined;
+
+  if (!section) {
+    throw new Error(
+      "AO3 did not return one verifiable chapter body. The work may require login or adult-content confirmation, or AO3 may have changed its layout. Use Manual Entry if you can access the text.",
+    );
+  }
+
+  return {
+    section,
+    chapterId: section.chapterId ?? expectedChapterId,
+    nextUrl: findAo3NextChapter(document, effectiveUrl),
+  };
 }
 
 export function parseAo3Chapter(html: string, expectedWorkId?: string): Ao3ChapterSection | null {

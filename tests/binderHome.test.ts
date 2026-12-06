@@ -174,14 +174,51 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   assert.deepEqual(queue(), ["Accepted Fetch", "Chapter One", "Chapter Two", "Chapter Three"]);
   assert.equal(requests.length, 8, "Resume skips verified chapters");
 
+  await until(ready, "Imported chapters are saved before Manual Entry");
+  const writesBeforeManual = db.controls.writes;
   await click("Manual", '[role="tab"]');
   await click("Add Custom Chapter");
   const dialog = document.querySelector('[role="dialog"]');
   assert.equal(document.getElementById(dialog?.getAttribute("aria-describedby") ?? "")?.textContent, "Enter a title and paste or type the chapter text.");
   await field("chapter-title", "Manual Chapter");
   await field("chapter-content", "Manual plain text 你好世界.");
+  assert.equal(db.controls.writes, writesBeforeManual, "Unsubmitted Manual Entry is not persisted");
+  assert.ok(Array.from(document.querySelectorAll('[role="status"]')).some((element) =>
+    element.textContent?.includes("Manual Entry is not saved until you select Save Chapter")));
+  let manualConfirmations = 0;
+  window.confirm = () => { manualConfirmations++; return false; };
+  const manualNavigation = document.querySelector<HTMLAnchorElement>("a[href='/privacy/']");
+  assert.ok(manualNavigation);
+  await act(async () => {
+    manualNavigation.click();
+    await wait(0);
+  });
+  assert.equal(window.location.pathname, "/", "Canceling navigation retains unfinished Manual Entry");
+  const beforeUnload = new window.Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(beforeUnload);
+  assert.equal(beforeUnload.defaultPrevented, true, "A pending Manual Entry warns on browser exit");
+  await click("Close");
+  assert.equal(manualConfirmations, 2, "Navigation and closing the form each request confirmation");
+  assert.equal(document.querySelector('[role="dialog"]'), dialog, "Canceling discard keeps the dialog open");
+  assert.equal((document.getElementById("chapter-title") as HTMLInputElement).value, "Manual Chapter");
+  assert.equal((document.getElementById("chapter-content") as HTMLTextAreaElement).value, "Manual plain text 你好世界.");
   await click("Save Chapter");
   await until(() => queue().includes("Manual Chapter"), "The manual chapter is counted and added");
+  await until(ready, "The submitted Manual Entry is saved with its chapter");
+  const persistedManual = await loadBinderSnapshot();
+  assert.ok(persistedManual.ok && persistedManual.snapshot);
+  const savedManualChapters = persistedManual.snapshot.chapters.filter((chapter) => chapter.title === "Manual Chapter");
+  assert.equal(savedManualChapters.length, 1, "The submitted Manual Entry is saved once");
+  assert.match(savedManualChapters[0].content, /Manual plain text/);
+  window.confirm = () => true;
+  await click("Add Custom Chapter");
+  await field("chapter-title", "Discarded Draft");
+  await field("chapter-content", "Discard this unfinished text");
+  await click("Close");
+  assert.equal(document.querySelector('[role="dialog"]'), null, "Confirming discard closes the Manual Entry form");
+  await click("Add Custom Chapter");
+  assert.equal((document.getElementById("chapter-title") as HTMLInputElement).value, "");
+  await click("Close");
   const manualChapter = [...document.querySelectorAll("h3")].find(({ textContent }) => textContent === "Manual Chapter");
   assert.match(manualChapter?.parentElement?.textContent ?? "", /About 5 words/);
   await click("Download EPUB");
@@ -406,6 +443,11 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   await click("Resume Chapter Sequence");
   await reply(await request(beforeEarlyResume + 2, priorSequence.pendingUrl), "<title>Ready after sequence deadline</title><article><p>Recovered sequence text.</p></article>");
   await until(() => interrupted().length === 0 && document.body.textContent!.includes("Ready after sequence deadline"), "An elapsed generic deadline permits resume");
+  await until(ready, "Completed imports and their checkpoint removals are saved before unmount");
+  const completedImports = await loadBinderSnapshot();
+  assert.ok(completedImports.ok && completedImports.snapshot);
+  assert.equal(completedImports.snapshot.ao3Import, null, "The completed AO3 checkpoint is cleared in storage");
+  assert.equal(completedImports.snapshot.sequence, null, "The completed sequence checkpoint is cleared in storage");
 
   await act(async () => root.unmount());
   mounted = false;

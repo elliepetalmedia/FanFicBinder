@@ -3,7 +3,7 @@ import { useLocation } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { CONVERTER_PATH, storeConverterHandoff } from "@/lib/converterHandoff";
+import { CONVERTER_PATH, isValidConverterUrl, storeConverterHandoff } from "@/lib/converterHandoff";
 
 interface UrlEntryCtaProps {
   /** Short heading shown above the input. */
@@ -14,15 +14,6 @@ interface UrlEntryCtaProps {
   placeholder?: string;
   /** Screen-reader/context label for the input. */
   inputLabel?: string;
-}
-
-function isLikelyValidUrl(value: string): boolean {
-  try {
-    const url = new URL(value.trim());
-    return url.protocol === "http:" || url.protocol === "https:";
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -53,7 +44,7 @@ export function UrlEntryCta({
   };
 
   const trimmed = value.trim();
-  const showInvalid = trimmed.length > 0 && !isLikelyValidUrl(trimmed);
+  const showInvalid = trimmed.length > 0 && !isValidConverterUrl(trimmed);
 
   return (
     <div
@@ -81,7 +72,7 @@ export function UrlEntryCta({
           />
           <Button
             type="submit"
-            disabled={!isLikelyValidUrl(trimmed)}
+            disabled={!isValidConverterUrl(trimmed)}
             className="bg-primary text-primary-foreground hover:bg-primary/90 shrink-0"
           >
             Continue in the Binder

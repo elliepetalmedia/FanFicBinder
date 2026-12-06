@@ -3,6 +3,7 @@ import saveAs from "file-saver";
 import { bookLanguage, escapeXml, normalizeLanguageTag, type BookMetadata, type Chapter } from "@/lib/chapter";
 import { sanitizeContent } from "@/lib/content/sanitize";
 import { inspectSafeRasterHeader } from "@/lib/epubContent";
+import { binderExportFilename } from "./filename";
 import { generateCustomCSS, type ExportOptions } from "./options";
 
 function removeInvalidXmlCharacters(value: string): string {
@@ -277,7 +278,7 @@ export async function generateEpub(
 ): Promise<boolean> {
   const blob = await createEpubBlob(chapters, metadata, options);
   try {
-    saveAs(blob, `${getBookTitle(metadata.title).replace(/[^a-z0-9]/gi, "_")}.epub`);
+    saveAs(blob, binderExportFilename(metadata.title, ".epub"));
   } catch (error) {
     console.error("Error generating EPUB:", error);
     throw new Error("Failed to generate EPUB");

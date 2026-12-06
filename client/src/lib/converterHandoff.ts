@@ -15,10 +15,15 @@ function toValidHttpUrl(value: string): string | null {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
     return parsed.toString();
   } catch {
     return null;
   }
+}
+
+export function isValidConverterUrl(value: string): boolean {
+  return toValidHttpUrl(value) !== null;
 }
 
 /** Store a validated URL for this tab. Returns false when session storage is unavailable. */

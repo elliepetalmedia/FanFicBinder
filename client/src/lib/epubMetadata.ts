@@ -812,18 +812,36 @@ function updateSeries(metadata: Element, target: SeriesTarget | undefined, patch
   }
 }
 
-function updateModified(document: Document, metadata: Element): void {
+function packageModified(metadata: Element): Element | undefined {
   const modified = opfMetas(metadata).filter((meta) =>
     normalizeSpace(meta.getAttribute("property")) === "dcterms:modified" && !meta.hasAttribute("refines"),
   );
   if (modified.length > 1) throw new EpubMetadataError("Multiple package modification timestamps prevent safe editing.");
-  const value = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-  if (modified[0]) setText(modified[0], value);
-  else {
-    const meta = createOpfMeta(document, metadata);
-    meta.setAttribute("property", "dcterms:modified");
-    meta.appendChild(document.createTextNode(value));
+  return modified[0];
+}
+
+function setModifiedText(element: Element, value: string): void {
+  let timestamp: Text | undefined;
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType === child.COMMENT_NODE || child.nodeType === child.PROCESSING_INSTRUCTION_NODE) continue;
+    if (child.nodeType !== child.TEXT_NODE || (child.nodeValue?.trim() && timestamp)) {
+      throw new EpubMetadataError("The EPUB's modification timestamp has ambiguous markup and cannot be edited safely.");
+    }
+    if (child.nodeValue?.trim()) timestamp = child as Text;
   }
+  if (timestamp) timestamp.data = timestamp.data.replace(/\S(?:[\s\S]*\S)?/, value);
+  else element.appendChild(element.ownerDocument.createTextNode(value));
+}
+
+function createModified(metadata: Element): Element {
+  const meta = createOpfMeta(metadata.ownerDocument, metadata);
+  meta.setAttribute("property", "dcterms:modified");
+  return meta;
+}
+
+function updateModified(metadata: Element): void {
+  const value = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+  setModifiedText(packageModified(metadata) ?? createModified(metadata), value);
 }
 
 function normalizePatch(patch: EpubMetadataPatch): EpubMetadataPatch {
@@ -936,7 +954,7 @@ export function applyEpubMetadataChanges(
   if (fields.has("publicationDate")) setScalar(clone, metadata, "date", normalized.publicationDate!);
   if (fields.has("seriesName") || fields.has("seriesPosition")) updateSeries(metadata, targets.series, normalized, original.version, clone);
 
-  if (original.version.startsWith("3.")) updateModified(clone, metadata);
+  if (original.version.startsWith("3.")) updateModified(metadata);
   let xml = new XMLSerializer().serializeToString(clone);
   if (!/^\s*<\?xml\b/i.test(xml)) xml = `<?xml version="1.0" encoding="UTF-8"?>\n${xml}`;
   const encoded = new TextEncoder().encode(xml);
@@ -1044,12 +1062,10 @@ export function assertUneditedEpubMetadataPreserved(
     maskSeriesMetadata(afterMutable.metadata, version);
   }
   if (version.startsWith("3.")) {
-    removeElements(opfMetas(beforeMutable.metadata).filter((meta) =>
-      normalizeSpace(meta.getAttribute("property")) === "dcterms:modified" && !meta.hasAttribute("refines"),
-    ));
-    removeElements(opfMetas(afterMutable.metadata).filter((meta) =>
-      normalizeSpace(meta.getAttribute("property")) === "dcterms:modified" && !meta.hasAttribute("refines"),
-    ));
+    const afterModified = packageModified(afterMetadata);
+    if (!afterModified) throw new EpubMetadataError("The EPUB package modification timestamp is missing after editing.");
+    setModifiedText(packageModified(beforeMetadata) ?? createModified(beforeMetadata), "MODIFIED");
+    setModifiedText(afterModified, "MODIFIED");
   }
 
   beforeMetadata.normalize();

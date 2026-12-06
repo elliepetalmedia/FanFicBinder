@@ -6,10 +6,12 @@ import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
 import { JSDOM } from "jsdom";
 import { createEpubBlob } from "../client/src/lib/exporters/epub";
+import { binderExportFilename } from "../client/src/lib/exporters/filename";
+import { createReaderModeHTML } from "../client/src/lib/exporters/readerHtml";
 import { openEpubArchive } from "../client/src/lib/epubArchive";
 import { inspectEpubContent, inspectSafeRasterHeader } from "../client/src/lib/epubContent";
 import { parseEpubPackage } from "../client/src/lib/epubPackage";
-import type { BookMetadata, Chapter } from "../client/src/lib/chapter";
+import { countChapterWords, countChapterWordsAsync, type BookMetadata, type Chapter } from "../client/src/lib/chapter";
 import { createEpub3InspectorFixture } from "./fixtures/epubInspectorFixtures";
 import { changeCover, editTitle } from "./fixtures/exportedEpubWorkflows";
 
@@ -284,4 +286,52 @@ test("EPUB XHTML keeps hidden prose out and preserves scoped footnote fragments"
   assert.equal(third.getElementsByTagNameNS(XHTML_NS, "a")[0]?.getAttribute("href"), "#chapter-3-local-target");
   assert.equal(third.getElementById("chapter-3-local-target")?.localName, "a");
   assert.equal(third.getElementById("chapter-3-local-target")?.hasAttribute("href"), false);
+});
+
+test("EPUB and Reader retain the same visible prose through the supported inline cascade", async () => {
+  const content = [
+    '<p>Ordinary prose.</p>',
+    '<p style="display: none; display: block">Later display.</p>',
+    '<p style="display: none!important; display: block">Suppressed display.</p>',
+    '<p style="opacity: 0 !important; opacity: 50% !/**/important">Later priority.</p>',
+    '<p style="opacity: 1; opacity: -0%">Suppressed opacity.</p>',
+    '<p style="content-visibility: hidden; content-visibility: auto">Later content.</p>',
+    '<div style="content-visibility: hidden"><p style="visibility:visible">Suppressed subtree.</p></div>',
+    '<p style="display:none; display: invalid">Suppressed invalid.</p>',
+    '<p style="--note: &quot;a;display:none&quot;; color:blue">Quoted value.</p>',
+    '<div style="visibility:hidden">Suppressed parent.<div>Suppressed nested.',
+    '<p style="visibility:visible!important; visibility: hidden">Restored descendant.',
+    '<span style="visibility:collapse">Suppressed child.</span></p></div></div>',
+    '<div style="visibility:hidden"><section style="visibility:visible">Two</section><section style="visibility:initial">blocks.</section></div>',
+    '<div hidden><p style="visibility:visible">Suppressed attribute.</p></div>',
+  ].join("");
+  const chapters = [{ id: "one", title: "First", content, wordCount: 14 }];
+  const metadata = { title: "Visible story", author: "Writer" };
+  const archive = await openEpubArchive(await createEpubBlob(chapters, metadata));
+  const epub = parseXml(new TextDecoder().decode(await archive.read("OEBPS/chapter_1.xhtml")), "visibility chapter");
+  const reader = new DOMParser().parseFromString(createReaderModeHTML(chapters, metadata), "text/html");
+  const expected = ["Ordinary prose.", "Later display.", "Later priority.", "Later content.", "Quoted value.", "Restored descendant."];
+  for (const prose of [epub.querySelector("body"), reader.querySelector("article")]) {
+    assert.ok(prose);
+    assert.deepEqual(Array.from(prose.querySelectorAll("p"), (paragraph) => paragraph.textContent), expected);
+    assert.deepEqual(Array.from(prose.querySelectorAll("div > div"), (block) => block.textContent).slice(-2), ["Two", "blocks."]);
+    assert.doesNotMatch(prose.textContent ?? "", /Suppressed/);
+    assert.equal(prose.querySelector("[style]"), null);
+  }
+  assert.equal(countChapterWords(content), 14);
+  assert.equal(await countChapterWordsAsync(content), 14);
+});
+
+test("binder export filenames preserve Unicode and bound portable names for both extensions", () => {
+  for (const suffix of [".epub", "_reader.html"] as const) {
+    assert.equal(binderExportFilename("夜明け / Café: 이야́기", suffix), "夜明け - Café- 이야́기" + suffix);
+    assert.equal(binderExportFilename("", suffix), "Untitled" + suffix);
+    assert.equal(binderExportFilename(" .. / .* ", suffix), "Untitled" + suffix);
+    assert.equal(binderExportFilename("COM¹.notes", suffix), "_COM¹.notes" + suffix);
+    assert.notEqual(binderExportFilename("星", suffix), binderExportFilename("月", suffix));
+    const long = binderExportFilename("𠮷".repeat(300), suffix);
+    assert.match(long.slice(0, -suffix.length), /^𠮷+$/u);
+    assert.ok(new TextEncoder().encode(long).byteLength <= 200);
+    assert.ok(long.endsWith(suffix));
+  }
 });

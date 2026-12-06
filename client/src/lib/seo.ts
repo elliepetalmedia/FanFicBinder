@@ -155,7 +155,7 @@ export const seoRoutes = {
     description: "Convert web fiction, fanfiction, and readable articles into EPUB or Reader Mode HTML for offline reading, e-readers, and text-to-speech.",
     llmSummary: "Homepage and primary tool for turning readable web pages or pasted chapters into EPUB or Reader Mode HTML files.",
     changefreq: "weekly",
-    lastModified: "2026-11-02",
+    lastModified: "2026-12-05",
     priority: "1.0",
     ogType: "website",
     twitterCard: "summary_large_image",

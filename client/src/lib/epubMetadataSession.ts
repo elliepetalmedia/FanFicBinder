@@ -81,7 +81,7 @@ export async function exportMetadataBook(book: MetadataBook, patch: EpubMetadata
   const fields = Object.keys(mutation.expected) as EpubMetadataField[];
   const represented = fields.every((field) => JSON.stringify(actual[field]) === JSON.stringify(mutation.expected[field]));
   const modified = Array.from(next.metadata.children).filter((node) => node.namespaceURI === OPF && node.localName === "meta").filter((node) => node.getAttribute("property")?.trim() === "dcterms:modified" && !node.hasAttribute("refines"));
-  const validModified = next.version.startsWith("2.") || (modified.length === 1 && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(modified[0].textContent ?? ""));
+  const validModified = next.version.startsWith("2.") || (modified.length === 1 && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(modified[0].textContent?.trim() ?? ""));
   const newUnresolved = Array.from(next.unresolved).some((ref) => !previous.unresolved.has(ref));
   assertUneditedEpubMetadataPreserved(source, edited, previous.version, mutation.changes.map(({ field }) => field));
   previous.metadata.replaceChildren();

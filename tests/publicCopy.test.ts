@@ -55,6 +55,8 @@ test("FAQ, privacy policy, structured FAQ data, and generated guidance agree on 
   }
   assert.match(privacyHtml, /first-party proxy/);
   assert.match(privacyHtml, /Google Analytics/);
+  assert.match(privacyHtml, /does not contact Ko-fi until you activate it/);
+  assert.match(privacyHtml, /opens Ko-fi in a new tab/);
 });
 
 test("materially updated public guides show matching sitemap and schema dates", () => {
@@ -76,7 +78,7 @@ test("materially updated public guides show matching sitemap and schema dates", 
     assert.equal(getSeoJsonLd(route).find((entry) => entry["@type"] === "WebPage")?.dateModified, "2026-12-05");
   }
 
-  assert.equal(seoRoutes.home.lastModified, "2026-11-02");
+  assert.equal(seoRoutes.home.lastModified, "2026-12-05");
   assert.ok(renderPage("/guides/ao3-to-epub", Ao3ToEpubGuide).toLowerCase().includes("chapter list could not be verified"));
   const readerGuide = renderPage("/guides/reader-mode-html", ReaderModeHtmlGuide);
   assert.ok(readerGuide.toLowerCase().includes("out of visible word totals"));

@@ -1,6 +1,7 @@
 import saveAs from "file-saver";
 import { bookLanguage, escapeXml, normalizeLanguageTag, type BookMetadata, type Chapter } from "@/lib/chapter";
 import { sanitizeContent } from "@/lib/content/sanitize";
+import { binderExportFilename } from "./filename";
 
 function sanitizeReaderContent(content: string, sourceUrl?: string, fragmentPrefix?: string): string {
   const sanitized = sanitizeContent(content, sourceUrl, { fragmentPrefix });
@@ -99,7 +100,7 @@ export async function generateReaderModeHTML(chapters: Chapter[], metadata: Book
   try {
     const html = createReaderModeHTML(chapters, metadata);
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-    saveAs(blob, `${metadata.title.replace(/[^a-z0-9]/gi, "_")}_reader.html`);
+    saveAs(blob, binderExportFilename(metadata.title, "_reader.html"));
     return true;
   } catch (error) {
     console.error("Error generating Reader Mode HTML:", error);

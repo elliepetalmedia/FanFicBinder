@@ -31,13 +31,14 @@ export function createHandler(fetcher = fetchReadableContent) {
 
     try {
       const fetched = await fetcher(url);
-      const result = typeof fetched === "string" ? { content: fetched, effectiveUrl: url } : fetched;
+      const result = typeof fetched === "string" ? { content: fetched, effectiveUrl: url, sourceKind: "html" } : fetched;
       return new Response(result.content, {
         status: 200,
         headers: {
           ...SECURITY_HEADERS,
           "Content-Type": "text/plain; charset=utf-8",
           "X-Source-Url": result.effectiveUrl,
+          "X-Source-Kind": result.sourceKind === "plain-text" ? "plain-text" : "html",
         },
       });
     } catch (error) {

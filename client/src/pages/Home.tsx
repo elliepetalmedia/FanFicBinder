@@ -42,7 +42,7 @@ import {
   type PersistedSequence,
   type PersistedWorkImport,
 } from "@/lib/persistence/binderStore";
-import { useBinderAutosave } from "@/hooks/useBinderAutosave";
+import { useBinderAutosave, type BinderRestoreResult } from "@/hooks/useBinderAutosave";
 import { trackBinderAction } from "@/lib/binderAnalytics";
 import { getAo3ChapterId, insertAo3Chapter, skippedAo3Chapters } from "@/lib/importer/ao3Queue";
 import { isAo3WorkUrl } from "@/lib/sources/ao3";
@@ -111,6 +111,7 @@ export default function Home() {
   const [manualContent, setManualContent] = useState("");
   const [isManualDialogOpen, setIsManualDialogOpen] = useState(false);
   const [isCountingManual, setIsCountingManual] = useState(false);
+  const hasUnsubmittedManualEntry = manualTitle.length > 0 || manualContent.length > 0;
   const manualCountRequest = useRef(0);
 
   // Metadata State
@@ -164,36 +165,54 @@ export default function Home() {
     chapters, ao3Import: resumableImport, sequence,
   }), [bookTitle, authorName, authors, language, font, spacing, dropCaps, outputFormat,
     coverImage, coverMimeType, coverMetadataStripped, unavailableCover, chapters, resumableImport, sequence]);
-  const autosave = useBinderAutosave(draft, async (snapshot) => {
-    const restoredChapters: Chapter[] = [];
-    for (const chapter of snapshot.chapters) {
-      restoredChapters.push({ ...chapter, wordCount: await countChapterWordsAsync(chapter.content, chapter.language) });
+  const autosave = useBinderAutosave(draft, async (snapshot, isActive, coreAlreadyRestored) => {
+    if (!coreAlreadyRestored) {
+      const restoredChapters: Chapter[] = [];
+      for (const chapter of snapshot.chapters) {
+        if (!isActive()) return;
+        restoredChapters.push({ ...chapter, wordCount: await countChapterWordsAsync(chapter.content, chapter.language) });
+      }
+      if (!isActive()) return;
+      replaceChapters(restoredChapters);
+      setBookTitle(snapshot.bookTitle);
+      setAuthorName(snapshot.authorName);
+      setAuthors(snapshot.authors);
+      setLanguage(snapshot.language ?? "");
+      setFont(snapshot.font);
+      setSpacing(snapshot.spacing);
+      setDropCaps(snapshot.dropCaps);
+      setOutputFormat(snapshot.outputFormat);
+      const pending = snapshot.ao3Import;
+      rememberWork(pending && countMissingChapters(pending, restoredChapters) > 0 ? pending : null);
+      setSequence(snapshot.sequence ?? null);
+      if (snapshot.cover && isActive()) {
+        await restoreCoverImage(snapshot.cover.data, snapshot.cover.metadataStripped === true, snapshot.cover.mimeType);
+      }
+      if (!isActive()) return;
     }
-    replaceChapters(restoredChapters);
-    setBookTitle(snapshot.bookTitle);
-    setAuthorName(snapshot.authorName);
-    setAuthors(snapshot.authors);
-    setLanguage(snapshot.language ?? "");
-    setFont(snapshot.font);
-    setSpacing(snapshot.spacing);
-    setDropCaps(snapshot.dropCaps);
-    setOutputFormat(snapshot.outputFormat);
+
     const pending = snapshot.ao3Import;
-    rememberWork(pending && countMissingChapters(pending, restoredChapters) > 0 ? pending : null);
-    setSequence(snapshot.sequence ?? null);
     const sequenceDeadline = snapshot.sequence?.retryAfterAt;
-    if (sequenceDeadline || pending?.retryAfter) {
+    if (!sequenceDeadline && !pending?.retryAfter) return { ok: true } satisfies BinderRestoreResult;
+    try {
       const { restoreProxyRetryDeadline } = await import("@/lib/fetch/chapterFetch");
+      if (!isActive()) return;
       if (snapshot.sequence && sequenceDeadline) {
         restoreProxyRetryDeadline(snapshot.sequence.pendingUrl, sequenceDeadline, snapshot.sequence.retryAfterLocal);
       }
       if (pending?.retryAfter) {
         restoreProxyRetryDeadline(pending.workUrl, pending.retryAfter.at, pending.retryAfter.local);
       }
+      return { ok: true } satisfies BinderRestoreResult;
+    } catch {
+      return {
+        ok: false,
+        coreRestored: true,
+        message: "The saved binder is open, but its import retry timing could not be restored. Retry binder recovery to restore it.",
+      };
     }
-    if (snapshot.cover) await restoreCoverImage(snapshot.cover.data, snapshot.cover.metadataStripped === true, snapshot.cover.mimeType);
-  });
-  const controlsLocked = autosave.state.kind === "loading" || autosave.state.kind === "clearing";
+  }, () => hasUnsubmittedManualEntry);
+  const controlsLocked = autosave.state.kind === "loading" || autosave.state.kind === "recovering" || autosave.state.kind === "clearing";
   const fetchRestriction = getAutomatedFetchRestriction(trimmedUrlInput);
   const canFetchUrl = isLikelyValidUrl(trimmedUrlInput) && !fetchRestriction && !operation && !controlsLocked;
   const canSaveManualChapter = manualTitle.trim().length > 0 && manualContent.trim().length > 0;
@@ -579,14 +598,21 @@ export default function Home() {
 
         <div className="mb-4 text-sm text-muted-foreground" role="status">
           {autosave.state.kind === "loading" && "Opening local binder…"}
-          {autosave.state.kind === "saving" && "Saving binder on this device…"}
-          {autosave.state.kind === "saved" && "Binder saved on this device"}
+          {autosave.state.kind === "recovering" && "Restoring saved binder details…"}
+          {autosave.state.kind === "saving" && (hasUnsubmittedManualEntry
+            ? "Saving binder on this device. Manual Entry is not saved until you select Save Chapter."
+            : "Saving binder on this device…")}
+          {autosave.state.kind === "saved" && (hasUnsubmittedManualEntry
+            ? "Binder saved on this device. Manual Entry is not saved until you select Save Chapter."
+            : "Binder saved on this device")}
           {autosave.state.kind === "clearing" && "Clearing the saved binder…"}
           {autosave.state.kind === "error" && `Autosave paused. ${autosave.state.message}`}
         </div>
         {autosave.state.kind === "error" && (
           <div className="mb-4 flex flex-wrap gap-2">
-            <Button variant="outline" onClick={() => void autosave.retry()}>Retry Autosave</Button>
+            <Button variant="outline" onClick={() => void autosave.retry()}>
+              {autosave.hasPendingRestore ? "Retry Binder Recovery" : "Retry Autosave"}
+            </Button>
             <Button variant="outline" onClick={autosave.reload}>Reload Saved Binder</Button>
             {autosave.hasUnsavedEdits && (
               <Button variant="outline" onClick={() => void autosave.retry(true)}>Save This Tab’s Binder</Button>
@@ -831,8 +857,11 @@ export default function Home() {
                       <p className="text-sm text-muted-foreground">Paste content from a document or write your own.</p>
                       <Dialog open={isManualDialogOpen} onOpenChange={(open) => {
                         if (!open) {
+                          if (hasUnsubmittedManualEntry && !window.confirm("Discard the unfinished Manual Entry in this form?")) return;
                           manualCountRequest.current += 1;
                           setIsCountingManual(false);
+                          setManualTitle("");
+                          setManualContent("");
                         }
                         setIsManualDialogOpen(open);
                       }}>
@@ -848,6 +877,9 @@ export default function Home() {
                             <DialogDescription>Enter a title and paste or type the chapter text.</DialogDescription>
                           </DialogHeader>
                           <div className="space-y-4 py-4">
+                            <p className="text-sm text-muted-foreground" role="status">
+                              Manual Entry is not saved until you select Save Chapter.
+                            </p>
                             <div className="space-y-2">
                               <Label htmlFor="chapter-title">Chapter Title</Label>
                               <Input

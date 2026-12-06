@@ -21,7 +21,8 @@
         }
         try {
           var parsedLegacyUrl = new URL(legacyUrl);
-          if (parsedLegacyUrl.protocol === 'http:' || parsedLegacyUrl.protocol === 'https:') {
+          if ((parsedLegacyUrl.protocol === 'http:' || parsedLegacyUrl.protocol === 'https:') &&
+              !parsedLegacyUrl.username && !parsedLegacyUrl.password) {
             try {
               handoffStorage = handoffStorage || window.sessionStorage;
               handoffStorage.setItem('fanficbinder-converter-handoff', JSON.stringify({
@@ -42,16 +43,41 @@
         window.history.replaceState(window.history.state, '', cleanPath);
       }
 
-      // Keep query strings and fragments out of configured analytics URLs.
-      function analyticsPageUrl(value) {
+      // Keep analytics on recognized public paths and exclude referrer paths from other sites.
+      var publicAnalyticsPaths = [
+        '/', '/about', '/contact', '/faq', '/privacy', '/tools',
+        '/tools/reading-calculator', '/tools/bookbinding-calculators',
+        '/tools/word-count-to-pages', '/tools/bookbinding-signature-calculator',
+        '/tools/book-spine-calculator', '/tools/book-cover-size-calculator',
+        '/tools/fanfiction-wrapped', '/tools/fanfiction-recommendation-card',
+        '/tools/epub-inspector', '/tools/epub-metadata-editor',
+        '/tools/epub-cover-changer', '/tools/cover-studio', '/guides',
+        '/guides/web-fiction-to-epub', '/guides/fanfiction-to-epub',
+        '/guides/web-serial-to-epub', '/guides/ao3-to-epub',
+        '/guides/royal-road-to-epub', '/guides/reader-mode-html',
+        '/guides/read-fanfiction-offline', '/guides/save-web-fiction-for-ereader',
+        '/guides/send-epub-to-kindle', '/guides/epub-to-ereader',
+        '/guides/when-url-fetching-fails', '/guides/manual-entry-for-blocked-sites',
+        '/guides/readable-page-requirements'
+      ];
+
+      function analyticsPageUrl(value, isReferrer) {
         if (!value) return '';
-        var url = new URL(value);
-        return url.origin + url.pathname;
+        try {
+          var url = new URL(value);
+          if (url.origin !== window.location.origin) {
+            return isReferrer ? url.origin : '';
+          }
+          var pathname = url.pathname.replace(/\/+$/, '') || '/';
+          return publicAnalyticsPaths.indexOf(pathname) >= 0 ? url.origin + pathname : url.origin;
+        } catch {
+          return '';
+        }
       }
 
       gtag('config', 'G-JSR0ENQPEY', {
-        page_location: analyticsPageUrl(window.location.href),
-        page_referrer: analyticsPageUrl(document.referrer)
+        page_location: analyticsPageUrl(window.location.href, false),
+        page_referrer: analyticsPageUrl(document.referrer, true)
       });
     </script>
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-JSR0ENQPEY"></script>

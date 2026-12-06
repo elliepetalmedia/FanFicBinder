@@ -3,7 +3,7 @@ import JSZip from "jszip";
 import { openEpubArchive } from "../../client/src/lib/epubArchive";
 import { discoverEpubCover, planEpubCoverMutation, verifyEpubCoverMutation } from "../../client/src/lib/epubCover";
 import { parseEditableEpubXml } from "../../client/src/lib/epubEditablePackage";
-import { applyEpubMetadataChanges, readEpubEditableMetadata } from "../../client/src/lib/epubMetadata";
+import { applyEpubMetadataChanges, assertUneditedEpubMetadataPreserved, readEpubEditableMetadata } from "../../client/src/lib/epubMetadata";
 import { repackageEpubMetadata, repackageEpubWithResources } from "../../client/src/lib/epubMetadataArchive";
 import { parseEpubPackage } from "../../client/src/lib/epubPackage";
 
@@ -11,9 +11,11 @@ export async function editTitle(source: Blob, title: string): Promise<Blob> {
   const reader = await openEpubArchive(source);
   const book = await parseEpubPackage(reader);
   const doc = parseEditableEpubXml(await reader.read(book.packagePath));
-  const { xml } = applyEpubMetadataChanges(doc, readEpubEditableMetadata(doc, book.version), { title });
+  const { xml, changes } = applyEpubMetadataChanges(doc, readEpubEditableMetadata(doc, book.version), { title });
   assert.ok(xml);
-  return (await repackageEpubMetadata(source, book.packagePath, new TextEncoder().encode(xml))).blob;
+  const result = await repackageEpubMetadata(source, book.packagePath, new TextEncoder().encode(xml));
+  assertUneditedEpubMetadataPreserved(doc, parseEditableEpubXml(result.packageBytes), book.version, changes.map(({ field }) => field));
+  return result.blob;
 }
 
 export async function changeCover(source: Blob, bytes: Uint8Array, mediaType: "image/jpeg" | "image/png", width: number, height: number): Promise<Blob> {

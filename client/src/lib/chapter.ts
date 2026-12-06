@@ -1,5 +1,5 @@
 import { countBoundedUnicodeWords } from "@/lib/epubContent";
-import { isVisuallyHiddenElement } from "@/lib/content/visibility";
+import { CONTENT_BLOCK_ELEMENTS, pruneHiddenContent } from "@/lib/content/visibility";
 
 export interface Chapter {
   id: string;
@@ -50,7 +50,15 @@ export function escapeXml(unsafe: string): string {
   });
 }
 
-export function plainTextToChapterContent(text: string): string {
+export function plainTextToChapterContent(text: string, options: { preserveLineBreaks?: boolean } = {}): string {
+  if (options.preserveLineBreaks) {
+    return text.replace(/\r\n?/g, "\n")
+      .split(/\n[ \t]*\n+/)
+      .map((paragraph) => paragraph.split("\n").filter((line) => line.trim()).map(escapeXml).join("<br />"))
+      .filter(Boolean)
+      .map((paragraph) => `<p>${paragraph}</p>`)
+      .join("");
+  }
   return text
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -64,20 +72,11 @@ export function countWords(text: string): number {
   return words.length;
 }
 
-const BLOCK_ELEMENTS = new Set([
-  "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt",
-  "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4",
-  "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre", "section",
-  "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
-]);
-
-function isHidden(element: Element): boolean {
-  return isVisuallyHiddenElement(element);
-}
-
-function visibleNodeText(node: Node): string {
+function visibleNodeText(content: string): string {
+  const document = new DOMParser().parseFromString("<body>" + content + "</body>", "text/html");
+  pruneHiddenContent(document.body);
   const parts: string[] = [];
-  const stack: Array<{ node?: Node; closeBlock?: boolean }> = [{ node }];
+  const stack: Array<{ node?: Node; closeBlock?: boolean }> = [{ node: document.body }];
   while (stack.length > 0) {
     const current = stack.pop();
     if (!current) continue;
@@ -93,8 +92,7 @@ function visibleNodeText(node: Node): string {
     }
     if (currentNode.nodeType !== 1) continue;
     const element = currentNode as Element;
-    if (isHidden(element)) continue;
-    const isBlock = BLOCK_ELEMENTS.has(element.localName.toLowerCase());
+    const isBlock = CONTENT_BLOCK_ELEMENTS.has(element.localName.toLowerCase());
     if (isBlock) {
       parts.push("\n");
       stack.push({ closeBlock: true });
@@ -147,8 +145,7 @@ function fallbackHtmlText(html: string): string {
 export function countChapterWords(content: string): number {
   if (!/<(?:[a-z][\w:-]*(?:\s|\/?>)|!--)/i.test(content)) return countWords(content);
   if (typeof DOMParser === "undefined") return countWords(fallbackHtmlText(content));
-  const document = new DOMParser().parseFromString("<body>" + content + "</body>", "text/html");
-  return countWords(visibleNodeText(document.body));
+  return countWords(visibleNodeText(content));
 }
 
 function countWhitespaceEstimate(text: string): number {
@@ -179,6 +176,5 @@ export async function countChapterWordsAsync(content: string, language?: string)
   if (typeof DOMParser === "undefined") {
     return countTextWordsAsync(fallbackHtmlText(content), language);
   }
-  const document = new DOMParser().parseFromString("<body>" + content + "</body>", "text/html");
-  return countTextWordsAsync(visibleNodeText(document.body), language);
+  return countTextWordsAsync(visibleNodeText(content), language);
 }
