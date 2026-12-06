@@ -6,8 +6,8 @@ export function AppProviders({ children }: { children: ReactNode }) {
   return (
     <>
       <Toaster />
-      {children}
       <DisclosureBanner />
+      {children}
     </>
   );
 }

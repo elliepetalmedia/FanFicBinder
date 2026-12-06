@@ -47,6 +47,7 @@ export interface PersistedSequence {
   pendingUrl: string;
   visitedUrls: string[];
   chaptersFetched: number;
+  limitReached?: true;
   retryAfterAt?: string;
   retryAfterLocal?: true;
 }
@@ -111,11 +112,12 @@ function stringList(value: unknown): string[] | undefined {
 
 function normalizeSequence(raw: unknown): PersistedSequence | null {
   if (!isRecord(raw) || !isHttpUrl(raw.pendingUrl) || typeof raw.chaptersFetched !== "number"
-    || !Number.isInteger(raw.chaptersFetched) || raw.chaptersFetched < 0 || raw.chaptersFetched > 50
+    || !Number.isInteger(raw.chaptersFetched) || raw.chaptersFetched < 0 || raw.chaptersFetched > 1_000_000
     || !Array.isArray(raw.visitedUrls) || raw.visitedUrls.length > 100 || !raw.visitedUrls.every(isHttpUrl)) return null;
   return {
     pendingUrl: raw.pendingUrl, chaptersFetched: raw.chaptersFetched, visitedUrls: raw.visitedUrls,
     runId: asOptionalString(raw.runId),
+    ...(raw.limitReached === true ? { limitReached: true } : {}),
     retryAfterAt: retryDeadline(raw.retryAfterAt),
     ...(raw.retryAfterLocal === true ? { retryAfterLocal: true } : {}),
   };
@@ -151,6 +153,7 @@ function normalizeChapter(raw: unknown): PersistedChapter | null {
   };
   const sourceUrl = asOptionalString(raw.sourceUrl);
   if (sourceUrl) chapter.sourceUrl = sourceUrl;
+  if (isHttpUrl(raw.requestedUrl)) chapter.requestedUrl = raw.requestedUrl;
   const language = normalizeLanguageTag(raw.language);
   if (language) chapter.language = language;
   if (isRecord(raw.ao3Source)) {

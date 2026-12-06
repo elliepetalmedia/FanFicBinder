@@ -8,6 +8,8 @@ export interface Chapter {
   wordCount: number;
   /** Canonical URL the chapter was imported from, when known. Used for dedupe/resume. */
   sourceUrl?: string;
+  /** URL submitted for fetching when it redirected to sourceUrl. */
+  requestedUrl?: string;
   ao3Source?: { workId: string; chapterId: string };
   language?: string;
 }

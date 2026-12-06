@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
-import { installUnsavedChangesNavigationGuard } from "@/lib/unsavedChangesNavigation";
 import {
   clearBinderSnapshot, loadBinderSnapshot, saveBinderSnapshot, serializeBinder,
   type BinderDraft, type PersistedBinder,
@@ -20,7 +19,8 @@ const AUTOSAVE_DELAY_MS = 400;
 export function useBinderAutosave(
   draft: BinderDraft,
   restore: (snapshot: PersistedBinder, isActive: () => boolean, coreAlreadyRestored: boolean) => Promise<BinderRestoreResult | void>,
-  isAdditionalDraftDirty: () => boolean = () => false,
+  active: boolean,
+  hasUnsubmittedEntry: boolean,
 ) {
   const [, navigate] = useLocation();
   const [state, setState] = useState<State>({ kind: "loading" });
@@ -38,12 +38,12 @@ export function useBinderAutosave(
   const skipNextDraft = useRef(false);
   const leaving = useRef(false);
   const pendingNavigation = useRef<symbol | null>(null);
-  const additionalDraftDirty = useRef(isAdditionalDraftDirty);
+  const pageActive = useRef(active);
+  const additionalDraftDirty = useRef(hasUnsubmittedEntry);
   const mounted = useRef(false);
-  additionalDraftDirty.current = isAdditionalDraftDirty;
 
   function isDirty() {
-    return latest.current !== saved.current || additionalDraftDirty.current();
+    return latest.current !== saved.current || additionalDraftDirty.current;
   }
 
   function clearSaveTimer() {
@@ -84,11 +84,16 @@ export function useBinderAutosave(
       }
       if (status.current.kind === "saving") show({ kind: "saved" });
     };
-    writing.current = write().finally(() => { writing.current = null; });
+    writing.current = write().catch(() => {
+      show({ kind: "error", message: "Could not save the binder on this device." });
+    }).finally(() => { writing.current = null; });
     return writing.current;
   }
 
   useLayoutEffect(() => {
+    pageActive.current = active;
+    additionalDraftDirty.current = hasUnsubmittedEntry;
+    if (!active) pendingNavigation.current = null;
     const draftChanged = observedDraft.current !== draft;
     observedDraft.current = draft;
     latest.current = draft;
@@ -99,6 +104,10 @@ export function useBinderAutosave(
       return;
     }
     if (status.current.kind === "error" || status.current.kind === "clearing" || status.current.kind === "recovering") return;
+    if (!active) {
+      void savePending();
+      return;
+    }
     if (!draftChanged || draft === saved.current || writing.current) return;
     show({ kind: "saving" });
     clearSaveTimer();
@@ -106,17 +115,11 @@ export function useBinderAutosave(
       saveTimer.current = null;
       void savePending();
     }, AUTOSAVE_DELAY_MS);
-  }, [draft, state.kind]);
+  }, [draft, state.kind, active, hasUnsubmittedEntry]);
 
   useEffect(() => {
     mounted.current = true;
     document.addEventListener("click", leave, true);
-    const removeNavigationGuard = installUnsavedChangesNavigationGuard(
-      () => status.current.kind === "clearing" || isDirty(),
-      () => status.current.kind !== "clearing"
-        && window.confirm("Your binder edits or unfinished Manual Entry are still in this tab. Leave without a confirmed save?"),
-      { guardInternalLinks: false },
-    );
     let active = true;
     void (async () => {
       const result = await loadBinderSnapshot();
@@ -151,10 +154,9 @@ export function useBinderAutosave(
     return () => {
       active = false;
       mounted.current = false;
-      clearSaveTimer();
+      void savePending();
       pendingNavigation.current = null;
       document.removeEventListener("click", leave, true);
-      removeNavigationGuard();
     };
   }, []);
 
@@ -164,12 +166,20 @@ export function useBinderAutosave(
       event.preventDefault();
       event.returnValue = true;
     }
+    function flushWhenHidden() {
+      if (document.visibilityState === "hidden") void savePending();
+    }
     window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
+    document.addEventListener("visibilitychange", flushWhenHidden);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("visibilitychange", flushWhenHidden);
+    };
   }, []);
 
   async function leave(event: MouseEvent) {
-    if (!pendingNavigation.current && status.current.kind !== "clearing" && !isDirty()) return;
+    if (!pageActive.current || (!pendingNavigation.current && status.current.kind !== "clearing"
+      && latest.current === saved.current)) return;
     if (!(event.target instanceof Element) || event.defaultPrevented || event.button !== 0
       || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const link = event.target.closest<HTMLAnchorElement>("a[href]");
@@ -184,8 +194,8 @@ export function useBinderAutosave(
     try {
       await savePending();
       if (pendingNavigation.current !== intent || (status.current as State).kind === "clearing") return;
-      if (!isDirty() ||
-        window.confirm("Your binder edits or unfinished Manual Entry are still in this tab. Leave without a confirmed save?")) {
+      if (latest.current === saved.current ||
+        window.confirm("Your binder edits are still in this tab. Leave this page without saving?")) {
         navigate(destination);
       }
     } finally {

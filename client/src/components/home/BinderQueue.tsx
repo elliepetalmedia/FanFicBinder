@@ -13,10 +13,12 @@ interface BinderQueueProps {
   outputFormat: "epub" | "reader";
   isExporting: boolean;
   toolStatus: string | null;
+  exportReady: boolean;
+  downloadRequested: boolean;
   canClear: boolean;
   onClearChapters: () => void;
   onRemoveChapter: (id: string) => void;
-  onDownload: () => void;
+  onExport: () => void;
   onOutputFormatChange: (format: "epub" | "reader") => void;
 }
 
@@ -26,10 +28,12 @@ export function BinderQueue({
   outputFormat,
   isExporting,
   toolStatus,
+  exportReady,
+  downloadRequested,
   canClear,
   onClearChapters,
   onRemoveChapter,
-  onDownload,
+  onExport,
   onOutputFormatChange,
 }: BinderQueueProps) {
   const readingEstimate = totalWords <= MAX_WORD_COUNT
@@ -57,7 +61,7 @@ export function BinderQueue({
         </p>
       )}
 
-      <Card className="flex-1 border-border bg-card/50 backdrop-blur-sm flex flex-col min-h-[400px] mb-20 lg:mb-0">
+      <Card className="flex-1 border-border bg-card/50 backdrop-blur-sm flex flex-col min-h-[400px]">
         <CardContent className="p-0 flex-1 flex flex-col">
           {chapters.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground p-8 text-center">
@@ -97,7 +101,7 @@ export function BinderQueue({
           )}
         </CardContent>
         {chapters.length > 0 && (
-          <div className="p-4 border-t border-border bg-card rounded-b-lg hidden lg:block space-y-4">
+          <div className="p-4 border-t border-border bg-card rounded-b-lg space-y-4">
             <OutputControls
               outputFormat={outputFormat}
               onOutputFormatChange={onOutputFormatChange}
@@ -105,8 +109,8 @@ export function BinderQueue({
 
             <Button
               size="lg"
-              className="w-full bg-primary text-primary-foreground hover:bg-primary/90 font-bold shadow-lg shadow-primary/20"
-              onClick={onDownload}
+              className="w-full h-auto min-h-10 whitespace-normal bg-primary text-primary-foreground hover:bg-primary/90 font-bold shadow-lg shadow-primary/20"
+              onClick={onExport}
               disabled={isExporting}
             >
               {isExporting ? (
@@ -114,8 +118,13 @@ export function BinderQueue({
               ) : (
                 <Download className="mr-2 h-5 w-5" />
               )}
-              {toolStatus || `Download ${outputFormat === "epub" ? "EPUB" : "Reader Mode"} (about ${totalWords.toLocaleString()} words)`}
+              {toolStatus || `${exportReady ? "Download" : "Prepare"} ${outputFormat === "epub" ? "EPUB" : "Reader Mode"}`}
             </Button>
+            {exportReady && (
+              <p className="text-center text-sm text-muted-foreground" role="status">
+                {downloadRequested ? "Download requested. Check your browser’s downloads." : "File ready to download."}
+              </p>
+            )}
           </div>
         )}
       </Card>

@@ -45,12 +45,23 @@ try {
   }
 
   const books = (await readdir(fixtures)).filter((file) => file.endsWith(".epub")).sort();
-  if (books.length === 0) throw new Error("No EPUBCheck fixtures were generated.");
+  const requiredFixtures = [
+    "generated-no-cover-multichapter-unicode.epub",
+    "epub3-metadata-edited.epub",
+    "epub3-cover-replaced.epub",
+    "epub3-metadata-then-cover.epub",
+    "epub3-cover-then-metadata.epub",
+    "epub3-repeated-metadata-cover-metadata-cover.epub",
+  ];
+  const missingFixtures = requiredFixtures.filter((fixture) => !books.includes(fixture));
+  if (books.length === 0 || missingFixtures.length > 0) {
+    throw new Error("EPUBCheck release fixtures are missing: " + (missingFixtures.join(", ") || "no EPUB files were generated."));
+  }
   for (const book of books) {
     const bookPath = join(fixtures, book);
     const digest = createHash("sha256").update(await readFile(bookPath)).digest("hex");
     console.log("Checking " + book + " (SHA-256 " + digest + ")");
-    const status = run(java, ["-jar", jar, bookPath]);
+    const status = run(java, ["-jar", jar, bookPath, "--failonwarnings"]);
     console.log(book + " exit code: " + status);
     if (status !== 0) process.exitCode = 1;
   }

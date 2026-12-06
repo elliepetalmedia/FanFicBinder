@@ -58,6 +58,23 @@ function getVisibilityDeclarations(style: string): Map<string, { value: string; 
   return winners;
 }
 
+export function getContentVisibilityState(
+  element: Element,
+  inheritedTextHidden = false,
+): { omit: boolean; hideText: boolean } {
+  const style = element.getAttribute("style");
+  const declarations = style ? getVisibilityDeclarations(style) : undefined;
+  const display = declarations?.get("display")?.value;
+  const contentVisibility = declarations?.get("content-visibility")?.value;
+  const opacity = declarations?.get("opacity")?.value;
+  const omit = element.hasAttribute("hidden") || display === "none" || contentVisibility === "hidden" ||
+    (opacity !== undefined && Number.parseFloat(opacity) <= 0);
+  const visibility = declarations?.get("visibility")?.value;
+  const hideText = visibility === "hidden" || visibility === "collapse" ||
+    (inheritedTextHidden && visibility !== "visible" && visibility !== "initial");
+  return { omit, hideText };
+}
+
 /** Prune hidden prose from a detached document while retaining visible descendants. */
 export function pruneHiddenContent(root: Element): void {
   type Frame = { element: Element; hidden: boolean; closing?: boolean };
@@ -68,21 +85,13 @@ export function pruneHiddenContent(root: Element): void {
       if (element !== root && !element.firstElementChild) element.remove();
       continue;
     }
-    const style = element.getAttribute("style");
-    const declarations = style ? getVisibilityDeclarations(style) : undefined;
-    const display = declarations?.get("display")?.value;
-    const contentVisibility = declarations?.get("content-visibility")?.value;
-    const opacity = declarations?.get("opacity")?.value;
-    if (NON_PROSE_ELEMENTS.has(element.localName.toLowerCase()) || element.hasAttribute("hidden") ||
-        display === "none" || contentVisibility === "hidden" ||
-        (opacity !== undefined && Number.parseFloat(opacity) <= 0)) {
+    const visibility = getContentVisibilityState(element, hidden);
+    if (NON_PROSE_ELEMENTS.has(element.localName.toLowerCase()) || visibility.omit) {
       if (element === root) root.replaceChildren();
       else element.remove();
       continue;
     }
-    const visibility = declarations?.get("visibility")?.value;
-    const textHidden = visibility === "hidden" || visibility === "collapse" ||
-      (hidden && visibility !== "visible" && visibility !== "initial");
+    const textHidden = visibility.hideText;
     if (textHidden) {
       pending.push({ element, hidden: textHidden, closing: true });
       for (const child of Array.from(element.childNodes)) {

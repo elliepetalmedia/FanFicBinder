@@ -44,7 +44,7 @@ export default function WebSerialToEpubGuide() {
           One automated sequence run fetches up to 50 chapters. AO3 whole-work import follows the work's chapter list.
         </p>
         <p>
-          To continue past 50 chapters, start a new sequence from the first chapter you have yet to add, or add the remaining chapters manually in reading order. Both paths append to the queue.
+          When a run reaches its limit, choose Continue to pick up from the saved next link, such as chapter 51 after the first run. If the source stops providing a reliable next link, enter the next chapter URL yourself or add the remaining chapters with Manual Entry.
         </p>
       </PublicSection>
 
@@ -71,7 +71,7 @@ export default function WebSerialToEpubGuide() {
 
       <PublicSection title="Common questions">
         <p>
-          <strong>How many chapters can I bind?</strong> A binder can hold chapters from multiple runs of up to 50 chapters each. A sequence can end earlier if a page is unreadable or links back to an earlier chapter. If an import pauses and the binder is saved, choose Resume Chapter Sequence to pick up where you left off.
+          <strong>How many chapters can I bind?</strong> A binder can hold chapters from multiple runs of up to 50 chapters each. A sequence can end earlier if a page is unreadable or links back to an earlier chapter. Choose Continue when you reach the run limit or Resume Chapter Sequence when an import pauses before the limit.
         </p>
         <p>
           <strong>What if the next-chapter link breaks halfway through?</strong> Keep the chapters already in the binder, export them if you want to start reading, and add the remaining chapters manually in reading order, starting from the next chapter after the last one already in the binder. Do not restart the whole serial unless the chapter order is actually wrong.

@@ -48,6 +48,21 @@ test("Reader HTML allowlists only embedded raster image sources after URL saniti
   assert.equal(document.querySelector("img")?.getAttribute("src"), null);
 });
 
+test("Reader HTML exposes its skip link on focus and focuses the reading landmark", () => {
+  const html = createReaderModeHTML([
+    { id: "one", title: "First", content: "<p>Story text.</p>", wordCount: 2 },
+  ], { title: "Story", author: "Author" });
+  const document = new JSDOM(html).window.document;
+  const skipLink = document.querySelector("a[href='#content']");
+  const main = document.querySelector("main#content");
+
+  assert.ok(skipLink);
+  assert.ok(main);
+  assert.equal(main.getAttribute("tabindex"), "-1");
+  assert.match(document.querySelector("style")?.textContent ?? "", /\.sr-only:focus\s*\{/);
+  assert.match(document.querySelector("style")?.textContent ?? "", /\.sr-only:focus[\s\S]*?position:\s*fixed/);
+});
+
 test("Reader HTML resolves ordinary relative links from the source document URL", () => {
   const html = createReaderModeHTML([{
     id: "redirected", title: "Redirect", wordCount: 1,

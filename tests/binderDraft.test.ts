@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import JSZip from "jszip";
 import { JSDOM } from "jsdom";
 import { createBinderDatabase } from "./fixtures/binderDatabase";
-import { clearBinderSnapshot, loadBinderSnapshot, saveBinderSnapshot, serializeBinder } from "../client/src/lib/persistence/binderStore";
+import { clearBinderSnapshot, deserializeBinder, loadBinderSnapshot, saveBinderSnapshot, serializeBinder } from "../client/src/lib/persistence/binderStore";
 import { insertAo3Chapter, skippedAo3Chapters } from "../client/src/lib/importer/ao3Queue";
 import type { Chapter } from "../client/src/lib/chapter";
 import type { WorkManifest } from "../client/src/lib/sources/types";
@@ -215,6 +215,47 @@ test("retry inserts by work/chapter identity across reload, honors removals, and
   assert.equal(insertAo3Chapter(retried, { ...two, id: "retry" }, manifest), retried);
   assert.deepEqual(insertAo3Chapter([three, manual, one], two, manifest).map(({ id }) => id), ["three", "manual", "one", "two"]);
   assert.deepEqual(insertAo3Chapter([manual, three], two, manifest).map(({ id }) => id), ["manual", "two", "three"]);
+});
+
+test("redirect source identity and continued sequence checkpoints survive binder migration", () => {
+  const redirected: Chapter = {
+    id: "redirected",
+    title: "Redirected chapter",
+    content: "<p>Saved chapter</p>",
+    wordCount: 2,
+    sourceUrl: "https://story.example/final/chapter?edition=2",
+    requestedUrl: "https://story.example/short/chapter?edition=2",
+  };
+  const snapshot = serializeBinder({
+    bookTitle: "Continue a sequence",
+    authorName: "Manual Author",
+    authors: [],
+    language: "en",
+    font: "serif",
+    spacing: "1.6",
+    dropCaps: false,
+    outputFormat: "epub",
+    coverImage: null,
+    coverMimeType: "",
+    chapters: [redirected],
+    ao3Import: null,
+    sequence: {
+      pendingUrl: "https://story.example/chapter/101",
+      visitedUrls: ["https://story.example/chapter/1"],
+      chaptersFetched: 100,
+      limitReached: true,
+    },
+  });
+  const restored = deserializeBinder(snapshot).snapshot;
+  assert.deepEqual(restored?.chapters, [redirected]);
+  assert.deepEqual(restored?.sequence, {
+    pendingUrl: "https://story.example/chapter/101",
+    visitedUrls: ["https://story.example/chapter/1"],
+    chaptersFetched: 100,
+    limitReached: true,
+    runId: undefined,
+    retryAfterAt: undefined,
+  });
 });
 
 test("retry order and book/chapter language appear in the bytes of an independently opened EPUB", async (t) => {

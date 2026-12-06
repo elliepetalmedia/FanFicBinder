@@ -34,10 +34,10 @@ export function PrerenderApp({ path }: { path: string }) {
   return (
     <AppProviders>
       {/* Match App's boundary so React can hydrate the prerendered routes. */}
-      <Suspense fallback={null}>
-        <WouterRouter ssrPath={path}>
-          <Switch>
-            <Route path="/" component={Home} />
+      <WouterRouter ssrPath={path}>
+        {path === "/" ? <Home /> : (
+          <Suspense fallback={null}>
+            <Switch>
             <Route path="/about" component={About} />
             <Route path="/contact" component={Contact} />
             <Route path="/privacy" component={Privacy} />
@@ -69,9 +69,10 @@ export function PrerenderApp({ path }: { path: string }) {
             <Route path="/guides/when-url-fetching-fails" component={WhenUrlFetchingFailsGuide} />
             <Route path="/guides/manual-entry-for-blocked-sites" component={ManualEntryForBlockedSitesGuide} />
             <Route path="/guides/readable-page-requirements" component={ReadablePageRequirementsGuide} />
-          </Switch>
-        </WouterRouter>
-      </Suspense>
+            </Switch>
+          </Suspense>
+        )}
+      </WouterRouter>
     </AppProviders>
   );
 }

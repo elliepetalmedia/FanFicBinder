@@ -188,6 +188,8 @@ export function applySeoRoute(document: Document, route: SEOProps) {
   }
 }
 
-export function useSEO(route: SEOProps) {
-  useEffect(() => applySeoRoute(document, route), [route]);
+export function useSEO(route: SEOProps, active = true) {
+  useEffect(() => {
+    if (active) applySeoRoute(document, route);
+  }, [route, active]);
 }

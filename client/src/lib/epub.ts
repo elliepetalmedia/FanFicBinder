@@ -9,10 +9,13 @@ export { sanitizeContent } from "./content/sanitize";
 export { generateEpub, type ExportOptions } from "./exporters/epub";
 export { generateAudiobookHTML, generateReaderModeHTML } from "./exporters/readerHtml";
 export {
+  ao3ChapterIdentity,
   chapterUrlIdentity,
+  chapterSourceIdentity,
   fetchChapterSequence,
   findFallbackContent,
   findNextChapterUrl,
+  hasDuplicateChapterSource,
   fetchViaFirstPartyProxy,
   mockFetchUrl,
   validateFetchUrl,

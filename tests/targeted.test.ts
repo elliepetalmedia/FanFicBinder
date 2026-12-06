@@ -1516,7 +1516,11 @@ function testPublicDiscoveryCoverage() {
   assert.doesNotMatch(hostingConfig, /from\s*=\s*"\/\*"[\s\S]*?to\s*=\s*"\/index\.html"[\s\S]*?status\s*=\s*200/);
   for (const filename of ["App.tsx", "PrerenderApp.tsx"]) {
     const source = fs.readFileSync(path.join(repoRoot, "client/src", filename), "utf8");
-    const registered = [...source.matchAll(/<Route path="([^"]+)"/g)].map((match) => match[1]);
+    // Home is matched separately so its binder state can stay mounted between routes.
+    const registered = [
+      ...source.matchAll(/<Route path="([^"]+)"/g),
+      ...source.matchAll(/useRoute\("([^"]+)"\)|path === "([^"]+)" \? <Home\b/g),
+    ].map((match) => match[1] ?? match[2]);
     assert.deepEqual(registered.sort(), internalPaths, filename);
   }
 

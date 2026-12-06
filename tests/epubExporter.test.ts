@@ -14,6 +14,7 @@ import { parseEpubPackage } from "../client/src/lib/epubPackage";
 import { countChapterWords, countChapterWordsAsync, type BookMetadata, type Chapter } from "../client/src/lib/chapter";
 import { createEpub3InspectorFixture } from "./fixtures/epubInspectorFixtures";
 import { changeCover, editTitle } from "./fixtures/exportedEpubWorkflows";
+import { calculateReading, formatDuration } from "../client/src/lib/readingCalculator";
 
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const EPUB_NS = "http://www.idpf.org/2007/ops";
@@ -288,6 +289,121 @@ test("EPUB XHTML keeps hidden prose out and preserves scoped footnote fragments"
   assert.equal(third.getElementById("chapter-3-local-target")?.hasAttribute("href"), false);
 });
 
+test("EPUB and Reader preserve Unicode, leading-digit, named, and converted-wrapper fragment targets", async () => {
+  const content = '<p><a href="#%E7%AF%80%20anchor">Section</a> ' +
+    '<a href="#1footnote">Footnote</a> <a href="#legacy%3Aanchor">Legacy</a> ' +
+    '<a href="#outer%20target">Wrapper</a></p>' +
+    '<section id="節 anchor"><p>Section target.</p></section>' +
+    '<div id="1footnote">Footnote target.</div>' +
+    '<a name="legacy:anchor">Legacy target.</a>' +
+    '<custom-wrapper id="outer target"><p>Wrapped paragraph.</p></custom-wrapper>';
+  const chapters = [{ id: "one", title: "First", content, wordCount: 0 }];
+  const metadata = { title: "Fragments", author: "Writer" };
+  const epub = await openEpubArchive(await createEpubBlob(chapters, metadata));
+  const xhtml = parseXml(new TextDecoder().decode(await epub.read("OEBPS/chapter_1.xhtml")), "fragment targets");
+  const reader = new JSDOM(createReaderModeHTML(chapters, metadata)).window.document;
+  const outputs = [xhtml, reader];
+
+  for (const output of outputs) {
+    const prose = output.querySelector("article") ?? output.querySelector("body");
+    assert.ok(prose);
+    const links = Array.from(prose.querySelectorAll("a[href^='#']"));
+    assert.equal(links.length, 4);
+    for (const link of links) {
+      const targetId = decodeURIComponent(link.getAttribute("href")!.slice(1));
+      assert.ok(output.getElementById(targetId), `${targetId} should resolve in the exported document`);
+    }
+    const ids = Array.from(prose.querySelectorAll("[id]"), (element) => element.getAttribute("id")!);
+    assert.equal(ids.length, 4);
+    assert.ok(ids.every((id) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(id)), `IDs should be safe: ${ids.join(", ")}`);
+    assert.equal(prose.querySelector("a[name]"), null);
+  }
+  assert.equal(xhtml.querySelector("div[id^='chapter-1-target-']")?.textContent, "Section target.");
+  assert.equal(xhtml.querySelector("a[id^='chapter-1-target-']")?.textContent, "Legacy target.");
+  assert.equal(xhtml.querySelector("span[id^='chapter-1-target-']")?.textContent, "");
+  assert.equal(xhtml.querySelector("span[id^='chapter-1-target-'] + p")?.textContent, "Wrapped paragraph.");
+});
+
+test("EPUB and Reader link bundled chapters by requested or effective URL and keep query distinctions", async () => {
+  const chapters = [
+    {
+      id: "one", title: "First", wordCount: 2,
+      sourceUrl: "https://stories.example/story/chapter-1?edition=paper",
+      content: '<p><a id="ref" href="https://stories.example/redirect/chapter-2?edition=paper#note">Footnote</a> ' +
+        '<a href="https://stories.example/final/chapter-2?edition=paper">Second chapter</a> ' +
+        '<a href="https://stories.example/final/chapter-2?edition=ebook#note">Different edition</a> ' +
+        '<a href="https://stories.example/story/chapter-3?edition=paper#note">Chapter not included</a></p>',
+    },
+    {
+      id: "two", title: "Second", wordCount: 2,
+      sourceUrl: "https://stories.example/final/chapter-2?edition=paper",
+      requestedUrl: "https://stories.example/redirect/chapter-2?edition=paper",
+      content: '<p><a id="note" href="https://stories.example/story/chapter-1?edition=paper#ref">Backlink</a> ' +
+        '<a href="https://stories.example/redirect/chapter-2?edition=paper#note">Same chapter alias</a></p>',
+    },
+  ] satisfies Chapter[];
+  const metadata = { title: "Bundled links", author: "Writer" };
+  const archive = await openEpubArchive(await createEpubBlob(chapters, metadata));
+  const first = parseXml(new TextDecoder().decode(await archive.read("OEBPS/chapter_1.xhtml")), "first link chapter");
+  const second = parseXml(new TextDecoder().decode(await archive.read("OEBPS/chapter_2.xhtml")), "second link chapter");
+  const firstLinks = Array.from(first.getElementsByTagNameNS(XHTML_NS, "a"));
+  const secondLinks = Array.from(second.getElementsByTagNameNS(XHTML_NS, "a"));
+
+  assert.equal(firstLinks.find((link) => link.textContent === "Footnote")?.getAttribute("href"), "chapter_2.xhtml#chapter-2-note");
+  assert.equal(firstLinks.find((link) => link.textContent === "Second chapter")?.getAttribute("href"), "chapter_2.xhtml");
+  assert.equal(firstLinks.find((link) => link.textContent === "Different edition")?.getAttribute("href"), "https://stories.example/final/chapter-2?edition=ebook#note");
+  assert.equal(firstLinks.find((link) => link.textContent === "Chapter not included")?.getAttribute("href"), "https://stories.example/story/chapter-3?edition=paper#note");
+  assert.equal(secondLinks.find((link) => link.textContent === "Backlink")?.getAttribute("href"), "chapter_1.xhtml#chapter-1-ref");
+  assert.equal(secondLinks.find((link) => link.textContent === "Same chapter alias")?.getAttribute("href"), "#chapter-2-note");
+
+  async function readBundledLink(sourcePath: string, href: string, description: string): Promise<Document> {
+    const targetUrl = new URL(href, `https://epub.invalid/OEBPS/${sourcePath}`);
+    assert.equal(targetUrl.origin, "https://epub.invalid");
+    const targetPath = `OEBPS/${targetUrl.pathname.split("/").at(-1)}`;
+    const document = parseXml(new TextDecoder().decode(await archive.read(targetPath)), description);
+    if (targetUrl.hash) assert.ok(document.getElementById(decodeURIComponent(targetUrl.hash.slice(1))));
+    return document;
+  }
+  const offlineNote = await readBundledLink("chapter_1.xhtml", firstLinks[0].getAttribute("href")!, "offline note target");
+  assert.equal(offlineNote.querySelector("h1")?.textContent, "Second");
+  const offlineChapter = await readBundledLink("chapter_1.xhtml", firstLinks[1].getAttribute("href")!, "offline chapter target");
+  assert.equal(offlineChapter.querySelector("h1")?.textContent, "Second");
+  const offlineBacklink = await readBundledLink("chapter_2.xhtml", secondLinks[0].getAttribute("href")!, "offline backlink target");
+  assert.equal(offlineBacklink.querySelector("h1")?.textContent, "First");
+
+  const reader = new JSDOM(createReaderModeHTML(chapters, metadata)).window.document;
+  assert.equal(reader.querySelector("article a")?.getAttribute("href"), "#chapter-2-note");
+  assert.equal(reader.querySelector("article a[href='#chapter-2']")?.textContent, "Second chapter");
+  assert.equal(reader.querySelector("article a[href='#chapter-1-ref']")?.textContent, "Backlink");
+  assert.equal(reader.querySelector("#chapter-2 a[href='#chapter-2-note']")?.textContent, "Same chapter alias");
+  assert.ok(reader.getElementById("chapter-2-note"));
+  assert.ok(reader.getElementById("chapter-1-ref"));
+  assert.equal(reader.querySelector("article a[href='https://stories.example/final/chapter-2?edition=ebook#note']")?.textContent, "Different edition");
+
+  const ambiguousSource = "https://stories.example/shared/chapter?edition=paper";
+  const ambiguousChapters = [
+    {
+      id: "source", title: "Source", wordCount: 1,
+      sourceUrl: "https://stories.example/source?edition=paper",
+      content: `<p><a href="${ambiguousSource}">Ambiguous destination</a></p>`,
+    },
+    { id: "candidate-one", title: "Candidate one", wordCount: 1, sourceUrl: ambiguousSource, content: "<p>One.</p>" },
+    { id: "candidate-two", title: "Candidate two", wordCount: 1, sourceUrl: ambiguousSource, content: "<p>Two.</p>" },
+  ];
+  const ambiguousArchive = await openEpubArchive(await createEpubBlob(ambiguousChapters, metadata));
+  const ambiguousXhtml = parseXml(
+    new TextDecoder().decode(await ambiguousArchive.read("OEBPS/chapter_1.xhtml")),
+    "ambiguous chapter link",
+  );
+  assert.equal(
+    ambiguousXhtml.querySelector("a")?.getAttribute("href"),
+    ambiguousSource,
+    "ambiguous source identities stay external",
+  );
+  const ambiguousReader = new JSDOM(createReaderModeHTML(ambiguousChapters, metadata)).window.document;
+  assert.equal(ambiguousReader.querySelector("article a")?.getAttribute("href"), ambiguousSource);
+});
+
 test("EPUB and Reader retain the same visible prose through the supported inline cascade", async () => {
   const content = [
     '<p>Ordinary prose.</p>',
@@ -320,6 +436,23 @@ test("EPUB and Reader retain the same visible prose through the supported inline
   }
   assert.equal(countChapterWords(content), 14);
   assert.equal(await countChapterWordsAsync(content), 14);
+
+  const inputArchive = await JSZip.loadAsync(await (await createEpubBlob(chapters, metadata)).arrayBuffer());
+  const inputDocument = await inputArchive.file("OEBPS/chapter_1.xhtml")!.async("string");
+  const xhtmlContent = content.replace(/(<[^>]+)\shidden(?=[\s>])/g, '$1 hidden="hidden"');
+  inputArchive.file("OEBPS/chapter_1.xhtml", inputDocument.replace(
+    /<body>[\s\S]*?<\/body>/,
+    `<body><h1>First</h1>${xhtmlContent}<p aria-hidden="true">Inspector aria exclusion.</p>` +
+      '<p style="mso-hide: all">Inspector legacy exclusion.</p></body>',
+  ));
+  const rawXhtml = await inputArchive.file("OEBPS/chapter_1.xhtml")!.async("string");
+  const rawDocument = new dom.window.DOMParser().parseFromString(rawXhtml, "application/xml");
+  assert.equal(rawDocument.getElementsByTagName("parsererror").length, 0, rawDocument.getElementsByTagName("parsererror")[0]?.textContent ?? "");
+  const inspectorArchive = await openEpubArchive(await inputArchive.generateAsync({ type: "blob" }));
+  const inspection = await inspectEpubContent(inspectorArchive, await parseEpubPackage(inspectorArchive));
+  assert.equal(inspection.words, 15, `the inspector counts visible XHTML prose and the chapter heading: ${JSON.stringify(inspection)}`);
+  const estimate = calculateReading({ words: inspection.words!, readingWpm: 200, dailyMinutes: 30 });
+  assert.equal(formatDuration(estimate.readingMinutes), "about 5 seconds");
 });
 
 test("binder export filenames preserve Unicode and bound portable names for both extensions", () => {

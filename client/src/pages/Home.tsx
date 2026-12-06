@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { useCoverImage } from "@/hooks/useCoverImage";
 import {
@@ -31,7 +31,6 @@ import { useSEO } from "@/hooks/useSEO";
 import { seoRoutes } from "@/lib/seo";
 import { BinderQueue } from "@/components/home/BinderQueue";
 import { MetadataPanel } from "@/components/home/MetadataPanel";
-import { OutputControls } from "@/components/home/OutputControls";
 import { SeoArticle } from "@/components/home/SeoArticle";
 import { SiteFooter } from "@/components/home/SiteFooter";
 import { SiteHeader } from "@/components/home/SiteHeader";
@@ -44,7 +43,9 @@ import {
 } from "@/lib/persistence/binderStore";
 import { useBinderAutosave, type BinderRestoreResult } from "@/hooks/useBinderAutosave";
 import { trackBinderAction } from "@/lib/binderAnalytics";
+import { binderExportFilename } from "@/lib/exporters/filename";
 import { getAo3ChapterId, insertAo3Chapter, skippedAo3Chapters } from "@/lib/importer/ao3Queue";
+import { hasDuplicateChapterSource } from "@/lib/chapterIdentity";
 import { isAo3WorkUrl } from "@/lib/sources/ao3";
 import { getAutomatedFetchRestriction } from "@shared/automated-source-policy";
 import type { ChapterRef, WorkManifest } from "@/lib/sources/types";
@@ -80,8 +81,8 @@ function isLikelyValidUrl(value: string): boolean {
   }
 }
 
-export default function Home() {
-  useSEO(seoRoutes.home);
+export default function Home({ active = true }: { active?: boolean }) {
+  useSEO(seoRoutes.home, active);
 
   const { toast } = useToast();
   const {
@@ -111,6 +112,8 @@ export default function Home() {
   const [manualContent, setManualContent] = useState("");
   const [isManualDialogOpen, setIsManualDialogOpen] = useState(false);
   const [isCountingManual, setIsCountingManual] = useState(false);
+  const [entryTab, setEntryTab] = useState("url");
+  const [manualViewport, setManualViewport] = useState<CSSProperties>();
   const hasUnsubmittedManualEntry = manualTitle.length > 0 || manualContent.length > 0;
   const manualCountRequest = useRef(0);
 
@@ -149,12 +152,14 @@ export default function Home() {
     setResumableImport(run);
   }
 
-  function addChapter(chapter: Chapter, manifest?: WorkManifest) {
+  function addChapter(chapter: Chapter, manifest?: WorkManifest): boolean {
     const previous = queue.current;
+    if (!manifest && hasDuplicateChapterSource(chapter.sourceUrl, previous)) return false;
     const next = manifest ? insertAo3Chapter(previous, chapter, manifest) : [...previous, chapter];
-    if (next === previous) return;
+    if (next === previous) return false;
     replaceChapters(next);
     trackBinderAction("binder_chapter_added");
+    return true;
   }
 
   const draft = useMemo(() => ({
@@ -165,6 +170,16 @@ export default function Home() {
     chapters, ao3Import: resumableImport, sequence,
   }), [bookTitle, authorName, authors, language, font, spacing, dropCaps, outputFormat,
     coverImage, coverMimeType, coverMetadataStripped, unavailableCover, chapters, resumableImport, sequence]);
+  const [prepared, setPrepared] = useState<{
+    draft: typeof draft; blob: Blob; filename: string; requested?: boolean;
+  } | null>(null);
+  const currentDraft = useRef(draft);
+  const readyExport = prepared?.draft === draft ? prepared : null;
+  useLayoutEffect(() => {
+    currentDraft.current = draft;
+    if (prepared && prepared.draft !== draft) setPrepared(null);
+  }, [draft, prepared]);
+
   const autosave = useBinderAutosave(draft, async (snapshot, isActive, coreAlreadyRestored) => {
     if (!coreAlreadyRestored) {
       const restoredChapters: Chapter[] = [];
@@ -211,7 +226,7 @@ export default function Home() {
         message: "The saved binder is open, but its import retry timing could not be restored. Retry binder recovery to restore it.",
       };
     }
-  }, () => hasUnsubmittedManualEntry);
+  }, active, hasUnsubmittedManualEntry);
   const controlsLocked = autosave.state.kind === "loading" || autosave.state.kind === "recovering" || autosave.state.kind === "clearing";
   const fetchRestriction = getAutomatedFetchRestriction(trimmedUrlInput);
   const canFetchUrl = isLikelyValidUrl(trimmedUrlInput) && !fetchRestriction && !operation && !controlsLocked;
@@ -219,14 +234,26 @@ export default function Home() {
   const totalWords = useMemo(() => chapters.reduce((total, chapter) => total + chapter.wordCount, 0), [chapters]);
 
   useEffect(() => {
+    if (!active) return;
     const state = window as Window & { __fanficBinderHandoffUnavailable?: boolean };
     if (state.__fanficBinderHandoffUnavailable) {
       toast({ title: "Paste the URL into the converter", description: "The story URL could not be carried over." });
       delete state.__fanficBinderHandoffUnavailable;
     } else {
       const handed = consumeConverterHandoff();
-      if (handed) setUrlInput(handed);
+      if (handed) {
+        setUrlInput(handed);
+        setEntryTab("url");
+        setIsManualDialogOpen(false);
+      }
     }
+  }, [active]);
+
+  useLayoutEffect(() => {
+    if (!active) stopOperation(false);
+  }, [active]);
+
+  useEffect(() => {
     return () => {
       const pending = activeOperation.current;
       activeOperation.current = null;
@@ -234,6 +261,25 @@ export default function Home() {
       manualCountRequest.current += 1;
     };
   }, []);
+
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    if (!active || !isManualDialogOpen || !viewport) return;
+    function measure() {
+      if (!viewport) return;
+      setManualViewport({
+        top: viewport.offsetTop + viewport.height / 2,
+        maxHeight: Math.max(1, viewport.height - 16),
+      });
+    }
+    measure();
+    viewport.addEventListener("resize", measure);
+    viewport.addEventListener("scroll", measure);
+    return () => {
+      viewport.removeEventListener("resize", measure);
+      viewport.removeEventListener("scroll", measure);
+    };
+  }, [active, isManualDialogOpen]);
 
   function startOperation(kind: ImportOperation["kind"], url: string, message: string) {
     if (activeOperation.current || controlsLocked) return;
@@ -280,6 +326,11 @@ export default function Home() {
       await handleFetchSequence();
       return;
     }
+    if (hasDuplicateChapterSource(trimmedUrlInput, queue.current)) {
+      setUrlInput("");
+      toast({ title: "Chapter Already in Binder", description: "This source chapter is already in your queue." });
+      return;
+    }
     const run = startOperation("chapter", trimmedUrlInput, "Fetching chapter…");
     if (!run) return;
     try {
@@ -289,16 +340,17 @@ export default function Home() {
       if (!isActive(run)) return;
       const wordCount = await countChapterWordsAsync(result.content, result.language);
       if (!isActive(run)) return;
-      addChapter({
+      const added = addChapter({
         id: crypto.randomUUID(),
         title: result.title,
         content: result.content,
         wordCount,
         sourceUrl: result.effectiveUrl ?? run.url,
+        requestedUrl: run.url,
         language: result.language,
       });
       setUrlInput((input) => input.trim() === run.url ? "" : input);
-      toast({ title: "Chapter Added" });
+      toast({ title: added ? "Chapter Added" : "Chapter Already in Binder" });
     } catch (error) {
       if (isActive(run)) toast({ title: "Fetch Failed", description: getErrorMessage(error), variant: "destructive" });
     } finally {
@@ -308,7 +360,7 @@ export default function Home() {
 
   async function handleFetchSequence(checkpoint?: PersistedSequence) {
     if (!checkpoint && sequence && !window.confirm(
-      "Replace the paused chapter sequence? Chapters already in your binder will stay. Cancel to keep it and use Resume Chapter Sequence."
+      "Replace the paused chapter sequence? Chapters already in your binder will stay. Cancel to keep the checkpoint and continue it later."
     )) return;
     const initial = checkpoint ?? { pendingUrl: trimmedUrlInput, visitedUrls: [], chaptersFetched: 0 };
     const run = startOperation("sequence", initial.pendingUrl, "Fetching chapter sequence…");
@@ -318,8 +370,10 @@ export default function Home() {
     try {
       const { fetchChapterSequence, mockFetchUrl } = await import("@/lib/epub");
       if (!isActive(run)) return;
+      let addedThisRun = 0;
       const outcome = await fetchChapterSequence({
         initialState: initial,
+        existingChapters: queue.current,
         signal: run.controller.signal,
         fetchChapter: (url, signal) => mockFetchUrl(url, { signal, maxPacerWaitMs: 60_000 }),
         onProgress: ({ chaptersFetched }) => {
@@ -333,22 +387,27 @@ export default function Home() {
           if (!isActive(run)) return;
           const wordCount = await countChapterWordsAsync(chapter.content, chapter.language);
           if (!isActive(run)) return;
-          addChapter({
+          const added = addChapter({
             id: crypto.randomUUID(), title: chapter.title, content: chapter.content,
-            wordCount, sourceUrl: chapter.effectiveUrl ?? chapter.sourceUrl,
+            wordCount, sourceUrl: chapter.effectiveUrl ?? chapter.sourceUrl, requestedUrl: chapter.sourceUrl,
             language: chapter.language,
           });
+          if (added) addedThisRun += 1;
         },
       });
       if (!isActive(run)) return;
-      setSequence(outcome.stopReason === "paused" ? { ...outcome.checkpoint, runId } : null);
+      setSequence(outcome.stopReason === "paused" || outcome.stopReason === "limit"
+        ? { ...outcome.checkpoint, runId }
+        : null);
+      const addedSummary = `Added ${addedThisRun} new chapter${addedThisRun === 1 ? "" : "s"}.`;
       const messages = {
-        complete: `Fetched ${outcome.checkpoint.chaptersFetched} chapters.`,
-        cycle: "A next-chapter link returned to an earlier page. The chapters already fetched were kept.",
-        "invalid-next": "The next chapter couldn't be fetched automatically. The chapters already fetched were kept. Use Manual Entry to continue.",
-        paused: "The source asked the importer to wait. Resume later to continue.",
-        limit: "Stopped at the 50-chapter limit. The chapters already fetched were kept.",
-        cancelled: "The chapters already fetched were kept.",
+        complete: `Fetched ${outcome.imported.length} chapters. ${addedSummary}`,
+        cycle: `${addedSummary} A next-chapter link returned to a chapter already fetched or in your binder.`,
+        "invalid-next": `${addedSummary} The next chapter couldn't be fetched automatically. Use Manual Entry to continue.`,
+        "ambiguous-next": `${addedSummary} This page has multiple possible next chapters. Choose the correct chapter URL and continue manually.`,
+        paused: `${addedSummary} The source asked the importer to wait. Resume later to continue.`,
+        limit: `${addedSummary} The 50-chapter run limit was reached. Continue with chapter ${outcome.checkpoint.chaptersFetched + 1}.`,
+        cancelled: `${addedSummary} The chapters already fetched were kept.`,
       };
       toast({ title: outcome.stopReason === "complete" ? "Sequence Complete" : "Sequence Stopped", description: messages[outcome.stopReason] });
     } catch (error) {
@@ -419,6 +478,7 @@ export default function Home() {
             id: crypto.randomUUID(),
             wordCount,
             ao3Source: { workId, chapterId: chapter.chapterId },
+            requestedUrl: chapter.requestedUrl,
             language: chapterLanguage,
           }, manifest);
         },
@@ -507,8 +567,29 @@ export default function Home() {
     });
     if (cleared) toast({ title: "New Binder Started" });
   }
-  const handleDownload = async () => {
+  const handleExport = async () => {
     if (controlsLocked || exportActive.current) return;
+    if (readyExport) {
+      try {
+        const url = URL.createObjectURL(readyExport.blob);
+        // Keep the URL alive while the browser starts its save flow.
+        window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = readyExport.filename;
+        document.body.appendChild(link);
+        try {
+          link.click();
+        } finally {
+          link.remove();
+        }
+        trackBinderAction(outputFormat === "epub" ? "binder_epub_download_requested" : "binder_reader_html_download_requested");
+        setPrepared({ ...readyExport, requested: true });
+      } catch {
+        toast({ title: "Couldn’t request the download", description: "The prepared file is still available. Try Download again.", variant: "destructive" });
+      }
+      return;
+    }
     if (language.trim() && !normalizeLanguageTag(language)) {
       toast({ title: "Check Book Language", description: "Enter a valid language tag or leave it blank for automatic selection.", variant: "destructive" });
       return;
@@ -540,30 +621,20 @@ export default function Home() {
       cover: coverImage,
     };
     try {
-      if (outputFormat === 'reader') {
-        setToolStatus("Loading Reader Mode exporter...");
-        const { generateReaderModeHTML } = await import("@/lib/epub");
-        setToolStatus("Generating Reader Mode file...");
-        await generateReaderModeHTML(chapters, metadata);
-        trackBinderAction("binder_reader_html_download_requested");
-        toast({
-          title: "Reader Mode HTML Ready",
-          description: "Your file has been generated.",
-        });
+      let blob: Blob;
+      setToolStatus(outputFormat === "reader" ? "Preparing Reader Mode file…" : "Preparing EPUB…");
+      if (outputFormat === "reader") {
+        const { createReaderModeHTML } = await import("@/lib/exporters/readerHtml");
+        blob = new Blob([createReaderModeHTML(chapters, metadata)], { type: "text/html;charset=utf-8" });
       } else {
-        setToolStatus("Loading EPUB exporter...");
-        const { generateEpub } = await import("@/lib/epub");
-        setToolStatus("Generating EPUB...");
-        await generateEpub(chapters, metadata, {
-          font,
-          spacing,
-          dropCaps
-        });
-        trackBinderAction("binder_epub_download_requested");
-        toast({
-          title: "Download Started",
-          description: "Your EPUB is being generated.",
-        });
+        const { createEpubBlob } = await import("@/lib/exporters/epub");
+        blob = await createEpubBlob(chapters, metadata, { font, spacing, dropCaps });
+      }
+      if (currentDraft.current === draft) {
+        const filename = binderExportFilename(bookTitle, outputFormat === "reader" ? "_reader.html" : ".epub");
+        setPrepared({ draft, blob, filename });
+      } else {
+        toast({ title: "Binder changed", description: "Prepare a new file with your latest edits." });
       }
     } catch (error) {
       toast({
@@ -577,6 +648,8 @@ export default function Home() {
       setIsExporting(false);
     }
   };
+
+  if (!active) return null;
 
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground font-sans">
@@ -637,9 +710,18 @@ export default function Home() {
         )}
         {sequence && !operation && !controlsLocked && (
           <section className="mb-6 rounded-lg border border-border bg-card/50 p-4 space-y-3" aria-label="Interrupted chapter sequence">
-            <p className="text-sm">Chapter sequence paused · {sequence.chaptersFetched} chapters fetched.</p>
+            <p className="text-sm">
+              {sequence.limitReached || sequence.chaptersFetched === 50
+                ? "Chapter sequence reached its 50-chapter run limit"
+                : "Chapter sequence paused"}
+              {` · ${sequence.chaptersFetched} chapters fetched.`}
+            </p>
             {sequence.retryAfterAt && <p className="text-sm">{savedRetryNotice(sequence.retryAfterAt)}</p>}
-            <Button type="button" onClick={() => void handleFetchSequence(sequence)}>Resume Chapter Sequence</Button>
+            <Button type="button" onClick={() => void handleFetchSequence(sequence)}>
+              {sequence.limitReached || sequence.chaptersFetched === 50
+                ? `Continue with chapter ${sequence.chaptersFetched + 1}`
+                : "Resume Chapter Sequence"}
+            </Button>
             <Button type="button" variant="ghost" onClick={() => setSequence(null)}>Discard Sequence Progress</Button>
           </section>
         )}
@@ -655,7 +737,7 @@ export default function Home() {
               </Link>
               </CardHeader>
               <CardContent>
-                <Tabs defaultValue="url" className="w-full">
+                <Tabs value={entryTab} onValueChange={setEntryTab} className="w-full">
                   <TabsList className="grid w-full grid-cols-2 mb-4">
                     <TabsTrigger value="url">URL Fetcher</TabsTrigger>
                     <TabsTrigger value="manual">Manual</TabsTrigger>
@@ -871,12 +953,15 @@ export default function Home() {
                             Add Custom Chapter
                           </Button>
                         </DialogTrigger>
-                        <DialogContent className="sm:max-w-[600px] bg-card border-border text-foreground">
-                          <DialogHeader>
+                        <DialogContent
+                          style={manualViewport}
+                          className="max-h-[calc(100dvh-1rem)] w-[calc(100%-1rem)] overflow-y-auto overscroll-contain sm:max-w-[600px] bg-card border-border text-foreground data-[state=open]:animate-none data-[state=closed]:animate-none"
+                        >
+                          <DialogHeader className="pr-5">
                             <DialogTitle>Add Custom Chapter</DialogTitle>
                             <DialogDescription>Enter a title and paste or type the chapter text.</DialogDescription>
                           </DialogHeader>
-                          <div className="space-y-4 py-4">
+                          <div className="min-w-0 space-y-3">
                             <p className="text-sm text-muted-foreground" role="status">
                               Manual Entry is not saved until you select Save Chapter.
                             </p>
@@ -899,7 +984,8 @@ export default function Home() {
                                 value={manualContent}
                                 onChange={(e) => setManualContent(e.target.value)}
                                 placeholder="Paste story text here..."
-                                className="min-h-[300px] font-serif bg-input border-border"
+                                rows={5}
+                                className="h-[clamp(4rem,26dvh,16rem)] font-serif bg-input border-border"
                               />
                             </div>
                             <Button
@@ -942,33 +1028,12 @@ export default function Home() {
             canClear={autosave.state.kind === "saved" || autosave.state.kind === "saving"}
             onClearChapters={handleClearBinder}
             onRemoveChapter={handleRemoveChapter}
-            onDownload={handleDownload}
+            exportReady={Boolean(readyExport)}
+            downloadRequested={Boolean(readyExport?.requested)}
+            onExport={handleExport}
             onOutputFormatChange={setOutputFormat}
           />
         </div>
-
-        {/* Mobile Sticky Download Button */}
-        {chapters.length > 0 && (
-          <div inert={controlsLocked} className="fixed bottom-0 left-0 right-0 p-4 bg-card border-t border-border lg:hidden z-50 shadow-xl space-y-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
-            <OutputControls
-              outputFormat={outputFormat}
-              onOutputFormatChange={setOutputFormat}
-            />
-            <Button
-              size="lg"
-              className="w-full bg-primary text-primary-foreground hover:bg-primary/90 font-bold shadow-lg shadow-primary/20"
-              onClick={handleDownload}
-              disabled={isExporting || isCoverProcessing}
-            >
-              {isExporting || isCoverProcessing ? (
-                <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-              ) : (
-                <Download className="mr-2 h-5 w-5" />
-              )}
-              {toolStatus || `Download ${outputFormat === 'epub' ? 'EPUB' : 'Reader Mode'}`}
-            </Button>
-          </div>
-        )}
 
         <SeoArticle />
         <ToolkitSection />

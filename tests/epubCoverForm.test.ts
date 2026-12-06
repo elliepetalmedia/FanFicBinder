@@ -101,6 +101,93 @@ async function createCoverlessBook(filename: string, fixedLayout = false) {
   });
 }
 
+test("cover artwork guards navigation and refresh until discard or download", async () => {
+  LocalArchiveWorker.instances = [];
+  const png = await fixtureCoverPng();
+  const book = await createCoverlessBook("Unsaved cover.epub");
+  let confirm = false;
+  let prompts = 0;
+  let bitmapCloses = 0;
+  const harness = await mountForm({
+    confirmNavigation() {
+      prompts += 1;
+      return confirm;
+    },
+    async createImageBitmap() {
+      return { width: 80, height: 120, close() { bitmapCloses += 1; } } as ImageBitmap;
+    },
+  });
+  try {
+    const untouchedNavigation = harness.navigateInternally();
+    assert.equal(untouchedNavigation.reachedBubble, true);
+    assert.equal(prompts, 0, "an untouched form does not ask before navigation");
+    assert.equal(harness.dispatchBeforeUnload(), false);
+
+    await harness.selectFile("cover-epub-file", book);
+    await harness.waitFor(() => harness.container.textContent?.includes(book.name) === true, "the EPUB to open");
+    await harness.selectFile("cover-image-file", new File([png], "replacement.png", { type: "image/png" }));
+    await harness.waitFor(() => harness.container.querySelector("#cover-fit") !== null, "replacement image controls");
+    await act(async () => {
+      const format = harness.container.querySelector<HTMLSelectElement>("#cover-format")!;
+      format.value = "image/png";
+      format.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    await harness.waitFor(() => Array.from(harness.container.querySelectorAll("button"))
+      .some((button) => button.textContent === "Review cover change" && !button.disabled), "the replacement preview");
+    assert.equal(harness.dispatchBeforeUnload(), true);
+
+    const cancelledNavigation = harness.navigateInternally();
+    assert.equal(cancelledNavigation.defaultPrevented, true);
+    assert.equal(cancelledNavigation.reachedBubble, false);
+    assert.equal(prompts, 1);
+    assert.ok(harness.container.querySelector("#cover-fit"), "cancelling navigation preserves the crop controls");
+
+    await harness.click("Review cover change");
+    await harness.waitFor(() => harness.container.textContent?.includes("Generate updated EPUB") === true, "cover review");
+    await harness.click("Generate updated EPUB");
+    await harness.waitFor(() => harness.container.textContent?.includes("Download updated EPUB") === true, "the prepared EPUB");
+    const cancelledGeneratedNavigation = harness.navigateInternally();
+    assert.equal(cancelledGeneratedNavigation.defaultPrevented, true);
+    assert.equal(prompts, 2, "an undownloaded result remains protected");
+    assert.match(harness.container.textContent ?? "", /Download updated EPUB/);
+
+    confirm = true;
+    const confirmedNavigation = harness.navigateInternally();
+    assert.equal(confirmedNavigation.reachedBubble, true, "confirming discard allows navigation to continue");
+    assert.equal(prompts, 3);
+  } finally {
+    await harness.unmount();
+  }
+  assert.equal(bitmapCloses, 1, "discarding the session closes the decoded local image");
+  assert.deepEqual(new Set(harness.revokedUrls), new Set(harness.createdUrls), "discarding the session releases its preview URLs");
+});
+
+test("cover download hands the sanitized edited EPUB filename to the browser", async () => {
+  LocalArchiveWorker.instances = [];
+  const png = await fixtureCoverPng();
+  const filename = "雪の森.epub";
+  const book = await createCoverlessBook(filename);
+  const image = new File([png], "replacement.png", { type: "image/png" });
+  let prompts = 0;
+  const harness = await mountForm({
+    confirmNavigation() {
+      prompts += 1;
+      return false;
+    },
+  });
+  try {
+    await makeDownloadReady(harness, book, image, false);
+    await harness.click("Download updated EPUB");
+    assert.equal(harness.downloads.length, 1);
+    assert.equal(harness.downloads[0].filename, "雪の森-cover-edited.epub");
+    const navigation = harness.navigateInternally();
+    assert.equal(navigation.reachedBubble, true);
+    assert.equal(prompts, 0, "a requested download clears the cover editor's unsaved state");
+  } finally {
+    await harness.unmount();
+  }
+});
+
 async function fixtureCoverPng() {
   const archive = await JSZip.loadAsync(await createEpub3InspectorFixture());
   const cover = archive.file("OPS/Images/cover.png");
@@ -132,6 +219,7 @@ async function createSpineNavBook(ambiguous: boolean) {
 interface HarnessOptions {
   initialImage?: File;
   createImageBitmap?: (blob: Blob) => Promise<ImageBitmap>;
+  confirmNavigation?: () => boolean;
 }
 
 async function mountForm(options: HarnessOptions = {}) {
@@ -145,6 +233,7 @@ async function mountForm(options: HarnessOptions = {}) {
   setGlobal("document", dom.window.document);
   setGlobal("navigator", dom.window.navigator);
   setGlobal("HTMLElement", dom.window.HTMLElement);
+  setGlobal("Element", dom.window.Element);
   setGlobal("Node", dom.window.Node);
   setGlobal("DOMParser", dom.window.DOMParser);
   setGlobal("XMLSerializer", dom.window.XMLSerializer);
@@ -152,6 +241,8 @@ async function mountForm(options: HarnessOptions = {}) {
   setGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   setGlobal("React", React);
   setGlobal("Worker", LocalArchiveWorker);
+  setGlobal("location", dom.window.location);
+  Object.defineProperty(dom.window, "confirm", { configurable: true, value: options.confirmNavigation ?? (() => false) });
   setGlobal("createImageBitmap", options.createImageBitmap ?? (async () => ({
     width: 80,
     height: 120,
@@ -239,6 +330,28 @@ async function mountForm(options: HarnessOptions = {}) {
       button.click();
     });
   };
+  const navigateInternally = () => {
+    const anchor = document.createElement("a");
+    anchor.href = "/next/";
+    anchor.textContent = "Next";
+    document.body.append(anchor);
+    let reachedBubble = false;
+    const containNavigation = (event: Event) => {
+      reachedBubble = true;
+      event.preventDefault();
+    };
+    document.addEventListener("click", containNavigation);
+    const event = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    anchor.dispatchEvent(event);
+    document.removeEventListener("click", containNavigation);
+    anchor.remove();
+    return { defaultPrevented: event.defaultPrevented, reachedBubble };
+  };
+  const dispatchBeforeUnload = () => {
+    const event = new dom.window.Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent;
+    dom.window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
   const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
   const setInitialImage = async (initialImage: File) => {
     await act(async () => root.render(render(initialImage)));
@@ -261,7 +374,7 @@ async function mountForm(options: HarnessOptions = {}) {
     dom.window.close();
   };
 
-  return { container, createdUrls, revokedUrls, downloads, selectFile, setInitialImage, click, flush, waitFor, unmount };
+  return { container, createdUrls, revokedUrls, downloads, selectFile, setInitialImage, click, navigateInternally, dispatchBeforeUnload, flush, waitFor, unmount };
 }
 
 async function makeDownloadReady(

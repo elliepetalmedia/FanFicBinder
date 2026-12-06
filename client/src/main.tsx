@@ -100,7 +100,9 @@ if (!root.hasChildNodes()) {
   createRoot(root).render(<App />);
 } else {
   preloadCurrentRoute(window.location.pathname)
-    .finally(() => {
-      hydrateRoot(root, <App />);
-    });
+    .then(
+      () => hydrateRoot(root, <App />),
+      // A failed route import cannot hydrate its prerendered shell.
+      () => createRoot(root).render(<App />),
+    );
 }

@@ -24,6 +24,7 @@ export interface ImportedWorkChapter {
   title: string;
   content: string;
   sourceUrl: string;
+  requestedUrl?: string;
   language?: string;
 }
 
@@ -378,6 +379,7 @@ export async function importAo3WorkChapters(
         title,
         content,
         sourceUrl: effectiveUrl,
+        requestedUrl: ref.url,
         ...(manifest.metadata.language ? { language: manifest.metadata.language } : {}),
       };
       await options.onChapter?.(chapter);

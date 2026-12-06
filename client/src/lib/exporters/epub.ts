@@ -5,6 +5,7 @@ import { sanitizeContent } from "@/lib/content/sanitize";
 import { inspectSafeRasterHeader } from "@/lib/epubContent";
 import { binderExportFilename } from "./filename";
 import { generateCustomCSS, type ExportOptions } from "./options";
+import { createChapterLinkResolvers } from "./chapterLinks";
 
 function removeInvalidXmlCharacters(value: string): string {
   return Array.from(value).filter((character) => {
@@ -35,6 +36,7 @@ function normalizeChapterLinks(body: Element, sourceUrl?: string): void {
     const href = anchor.getAttribute("href")?.trim();
     if (!href) continue;
     if (href.startsWith("#")) continue;
+    if (/^chapter_\d+\.xhtml(?:#|$)/i.test(href)) continue;
     try {
       const target = new URL(href, sourceUrl);
       if (["http:", "https:", "mailto:", "tel:"].includes(target.protocol)) {
@@ -52,9 +54,13 @@ function normalizeChapterLinks(body: Element, sourceUrl?: string): void {
   }
 }
 
-function sanitizeXhtmlContent(content: string, sourceUrl?: string, fragmentPrefix?: string): string {
-  const cleanContent = removeInvalidXmlCharacters(content);
-  const safeContent = sanitizeContent(cleanContent, sourceUrl, { fragmentPrefix });
+function sanitizeXhtmlContent(
+  content: string,
+  sourceUrl?: string,
+  fragmentPrefix?: string,
+  resolveChapterLink?: (target: URL) => string | undefined,
+): string {
+  const safeContent = sanitizeContent(content, sourceUrl, { fragmentPrefix, resolveChapterLink });
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") return safeContent;
 
   try {
@@ -96,7 +102,7 @@ function sanitizeXhtmlContent(content: string, sourceUrl?: string, fragmentPrefi
     const serializer = new XMLSerializer();
     return Array.from(body.childNodes).map((node) => serializer.serializeToString(node)).join("") || "<p>&#160;</p>";
   } catch {
-    const plainText = cleanXmlText(cleanContent.trim());
+    const plainText = cleanXmlText(content.trim());
     return plainText ? `<p>${plainText.replace(/\r?\n/g, "<br />")}</p>` : "<p>&#160;</p>";
   }
 }
@@ -131,6 +137,13 @@ export async function createEpubBlob(
       .join("\n    ");
     const language = bookLanguage(chapters, metadata.language);
     const cssContent = generateCustomCSS(options || {});
+    const chaptersWithCleanXml = chapters.map((chapter) => ({
+      ...chapter,
+      content: removeInvalidXmlCharacters(chapter.content),
+    }));
+    const resolveChapterLinks = createChapterLinkResolvers(chaptersWithCleanXml, (chapterIndex, fragmentId) =>
+      `chapter_${chapterIndex + 1}.xhtml${fragmentId ? `#${fragmentId}` : ""}`,
+    );
     const coverMediaType = metadata.cover
       ? getCoverMediaType(metadata.cover)
       : undefined;
@@ -158,7 +171,13 @@ export async function createEpubBlob(
 
     chapters.forEach((chapter, index) => {
       const filename = `chapter_${index + 1}.xhtml`;
-      const safeContent = sanitizeXhtmlContent(chapter.content, chapter.sourceUrl, `chapter-${index + 1}-`);
+      const cleanChapter = chaptersWithCleanXml[index];
+      const safeContent = sanitizeXhtmlContent(
+        cleanChapter.content,
+        cleanChapter.sourceUrl,
+        `chapter-${index + 1}-`,
+        resolveChapterLinks[index],
+      );
       const safeTitle = cleanXmlText(getChapterTitle(chapter, index));
       const chapterLanguage = normalizeLanguageTag(chapter.language) ?? language;
 

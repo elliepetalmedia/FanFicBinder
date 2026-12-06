@@ -2,9 +2,15 @@ import saveAs from "file-saver";
 import { bookLanguage, escapeXml, normalizeLanguageTag, type BookMetadata, type Chapter } from "@/lib/chapter";
 import { sanitizeContent } from "@/lib/content/sanitize";
 import { binderExportFilename } from "./filename";
+import { createChapterLinkResolvers } from "./chapterLinks";
 
-function sanitizeReaderContent(content: string, sourceUrl?: string, fragmentPrefix?: string): string {
-  const sanitized = sanitizeContent(content, sourceUrl, { fragmentPrefix });
+function sanitizeReaderContent(
+  content: string,
+  sourceUrl?: string,
+  fragmentPrefix?: string,
+  resolveChapterLink?: (target: URL) => string | undefined,
+): string {
+  const sanitized = sanitizeContent(content, sourceUrl, { fragmentPrefix, resolveChapterLink });
   if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") return sanitized;
 
   const document = new DOMParser().parseFromString(`<body>${sanitized}</body>`, "text/html");
@@ -22,15 +28,23 @@ export function createReaderModeHTML(chapters: Chapter[], metadata: BookMetadata
   const authors = metadata.authors?.length ? metadata.authors : [metadata.author];
   const byline = authors.map(escapeXml).join(", ");
   const primaryLanguage = bookLanguage(chapters, metadata.language);
+  const resolveChapterLinks = createChapterLinkResolvers(chapters, (chapterIndex, fragmentId) =>
+    `#${fragmentId ?? `chapter-${chapterIndex + 1}`}`,
+  );
   const combinedContent = chapters
     .map(
       (chapter, index) => {
         const chapterLanguage = normalizeLanguageTag(chapter.language);
         const languageAttribute = chapterLanguage ? ` lang="${escapeXml(chapterLanguage)}"` : "";
         return `
-      <article class="chapter" aria-label="${escapeXml(chapter.title)}">
+      <article class="chapter" id="chapter-${index + 1}" aria-label="${escapeXml(chapter.title)}">
         <h2>${escapeXml(chapter.title)}</h2>
-        <div${languageAttribute}>${sanitizeReaderContent(chapter.content, chapter.sourceUrl, `chapter-${index + 1}-`)}</div>
+        <div${languageAttribute}>${sanitizeReaderContent(
+          chapter.content,
+          chapter.sourceUrl,
+          `chapter-${index + 1}-`,
+          resolveChapterLinks[index],
+        )}</div>
       </article>
     `;
       },
@@ -69,6 +83,23 @@ export function createReaderModeHTML(chapters: Chapter[], metadata: BookMetadata
       white-space: nowrap;
       border-width: 0;
     }
+    .sr-only:focus {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      width: auto;
+      height: auto;
+      padding: 10px 14px;
+      margin: 0;
+      overflow: visible;
+      clip: auto;
+      white-space: normal;
+      border: 2px solid #334155;
+      border-radius: 6px;
+      background: #ffffff;
+      color: #111827;
+      z-index: 10;
+    }
     #reader-instructions {
       padding: 20px;
       text-align: center;
@@ -86,7 +117,7 @@ export function createReaderModeHTML(chapters: Chapter[], metadata: BookMetadata
      <p><strong>Audiobook Ready:</strong> Open this file in Edge (Read Aloud) or Safari (Listen to Page) for the best experience.</p>
   </div>
 
-  <main id="content">
+  <main id="content" tabindex="-1">
       <h1>${escapeXml(metadata.title)}</h1>
       <p style="text-align: center; color: #666; margin-bottom: 40px;">by ${byline}</p>
 

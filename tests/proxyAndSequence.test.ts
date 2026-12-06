@@ -8,10 +8,15 @@ import { countChapterWords } from "../client/src/lib/chapter";
 import { createProxyRouteHandler } from "../server/routes";
 import { createHandler } from "../functions/proxy.js";
 import {
+  ao3ChapterIdentity,
+  areSameChapterSourceUrls,
   chapterUrlIdentity,
+  chapterSourceIdentity,
   fetchViaFirstPartyProxy,
   fetchChapterSequence,
   findFallbackContent,
+  findNextChapterUrl,
+  hasDuplicateChapterSource,
   mockFetchUrl,
   type FetchChapterResult,
 } from "../client/src/lib/fetch/chapterFetch";
@@ -91,6 +96,155 @@ test("generic chapter traversal detects loops and preserves distinct query URLs"
   assert.notEqual(chapterUrlIdentity(queryRequests[0]), chapterUrlIdentity(queryRequests[1]));
 });
 
+test("chapter identities preserve meaningful queries and detect canonical AO3 chapter IDs", () => {
+  assert.equal(chapterUrlIdentity("HTTPS://story.example:443/chapter?edition=1#note"), "https://story.example/chapter?edition=1");
+  assert.notEqual(
+    chapterUrlIdentity("https://story.example/chapter?edition=1"),
+    chapterUrlIdentity("https://story.example/chapter?edition=2"),
+  );
+  const chapterAlias = "https://archiveofourown.org/chapters/12?view_adult=true";
+  const verifiedChapter = "https://archiveofourown.org/works/5/chapters/12";
+  assert.notEqual(ao3ChapterIdentity(chapterAlias), ao3ChapterIdentity(verifiedChapter));
+  assert.equal(areSameChapterSourceUrls(chapterAlias, verifiedChapter), true);
+  assert.notEqual(
+    chapterSourceIdentity(verifiedChapter),
+    chapterSourceIdentity("https://archiveofourown.org/works/5/chapters/13"),
+  );
+  assert.equal(areSameChapterSourceUrls(verifiedChapter, "https://archiveofourown.org/works/6/chapters/12"), false);
+  const existing = [{ sourceUrl: "https://story.example/final/chapter?edition=1", requestedUrl: "https://story.example/short?edition=1" }];
+  assert.equal(hasDuplicateChapterSource("https://story.example/short?edition=1#notes", existing), true);
+  assert.equal(hasDuplicateChapterSource("https://story.example/short?edition=2", existing), false);
+  assert.equal(hasDuplicateChapterSource(undefined, existing), false, "manual entries remain intentionally repeatable");
+  assert.equal(hasDuplicateChapterSource(chapterAlias, [{ sourceUrl: verifiedChapter }]), true);
+  assert.equal(hasDuplicateChapterSource("https://archiveofourown.org/works/99/chapters/12", [
+    { sourceUrl: verifiedChapter, requestedUrl: "https://archiveofourown.org/chapters/12" },
+  ]), false, "A bare alias cannot override a conflicting verified work ID");
+});
+
+test("sequence loop detection recognizes verified AO3 chapter aliases", async () => {
+  const requests: string[] = [];
+  const sequence = await fetchChapterSequence({
+    firstUrl: "https://archiveofourown.org/works/5/chapters/12",
+    fetchChapter: async (url) => {
+      requests.push(url);
+      return chapter(url, "https://archiveofourown.org/chapters/12");
+    },
+  });
+  assert.equal(sequence.stopReason, "cycle");
+  assert.deepEqual(requests, ["https://archiveofourown.org/works/5/chapters/12"]);
+});
+
+test("overlapping generic sequences traverse queued pages without appending them again", async () => {
+  const requests: string[] = [];
+  const added: string[] = [];
+  const sequence = await fetchChapterSequence({
+    firstUrl: "https://story.example/chapter-1",
+    existingUrls: ["https://story.example/chapter-1#reader"],
+    fetchChapter: async (url) => {
+      requests.push(url);
+      return chapter(url, url.endsWith("chapter-1") ? "/chapter-2" : null);
+    },
+    onChapter: ({ effectiveUrl }) => {
+      added.push(effectiveUrl);
+    },
+  });
+  assert.equal(sequence.stopReason, "complete");
+  assert.deepEqual(requests, ["https://story.example/chapter-1", "https://story.example/chapter-2"]);
+  assert.deepEqual(added, ["https://story.example/chapter-2"]);
+  assert.deepEqual(sequence.imported.map(({ effectiveUrl }) => effectiveUrl), requests);
+});
+
+test("generic next navigation skips hidden and unusable candidates and stops on competing visible links", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalParser = globalThis.DOMParser;
+  const dom = new JSDOM("", { url: "https://story.example/" });
+  Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: dom.window.DOMParser });
+  const longText = "This synthetic chapter has enough visible prose to be extracted safely. ".repeat(8);
+  const fixtures = new Map<string, string>([
+    ["https://story.example/start", `<!doctype html><html><head><title>Opening</title></head><body>
+      <nav>
+        <a hidden href="/hidden">Next Chapter</a>
+        <a href="/styled-hidden" style="display:none">Next</a>
+        <a href="/disabled" aria-disabled="true">Next Chapter</a>
+        <div aria-disabled="true"><a rel="next" href="/disabled-container">Next Chapter</a></div>
+        <a rel="next" href="#">Next Chapter</a>
+        <a>Next Chapter</a>
+        <a href="/other">Next Work</a>
+        <div style="visibility:hidden"><div style="visibility:visible">
+          <a rel="next" href="/chapter-2" aria-label="Next Chapter"></a>
+        </div></div>
+      </nav><article><h1>Opening</h1><p>${longText}</p></article></body></html>`],
+    ["https://story.example/chapter-2", `<!doctype html><html><head><title>Second</title></head><body>
+      <article><h1>Second Chapter</h1><p>${longText}</p></article></body></html>`],
+    ["https://story.example/competing", `<!doctype html><html><head><title>Competing</title></head><body>
+      <nav class="chapter-navigation"><a href="/choice-a">Next Chapter</a><a href="/choice-b">Next</a></nav>
+      <article><h1>Competing</h1><p>${longText}</p></article></body></html>`],
+    ["https://story.example/carousel", `<!doctype html><html><head><title>Carousel</title></head><body>
+      <div class="carousel"><a href="/slide/2">Next</a></div>
+      <article><h1>Carousel</h1><p>${longText}</p></article></body></html>`],
+    ["https://story.example/paged", `<!doctype html><html><head><title>Paged</title></head><body>
+      <nav class="chapter-navigation"><a href="/chapter-2">Next</a></nav>
+      <article><h1>Paged</h1><p>${longText}</p></article></body></html>`],
+  ]);
+  globalThis.fetch = async (input) => {
+    const proxyRequest = new URL(String(input), "https://fanficbinder.example");
+    const sourceUrl = proxyRequest.searchParams.get("url");
+    assert.ok(sourceUrl);
+    const body = fixtures.get(sourceUrl);
+    assert.ok(body, `fixture exists for ${sourceUrl}`);
+    return new Response(body, { headers: { "X-Source-Url": sourceUrl, "X-Source-Kind": "html" } });
+  };
+
+  try {
+    const parser = new dom.window.DOMParser();
+    const startDoc = parser.parseFromString(fixtures.get("https://story.example/start")!, "text/html");
+    const startBase = startDoc.createElement("base");
+    startBase.href = "https://story.example/start";
+    startDoc.head.appendChild(startBase);
+    assert.equal(findNextChapterUrl(startDoc), "https://story.example/chapter-2");
+
+    const sequence = await fetchChapterSequence({
+      firstUrl: "https://story.example/start",
+      fetchChapter: (url, signal) => mockFetchUrl(url, { signal, maxPacerWaitMs: 60_000 }),
+    });
+    assert.equal(sequence.stopReason, "complete");
+    assert.deepEqual(sequence.imported.map(({ effectiveUrl }) => effectiveUrl), [
+      "https://story.example/start",
+      "https://story.example/chapter-2",
+    ]);
+    assert.deepEqual(sequence.imported.map(({ title }) => title), ["Opening", "Second"]);
+
+    const competing = await fetchChapterSequence({
+      firstUrl: "https://story.example/competing",
+      fetchChapter: (url, signal) => mockFetchUrl(url, { signal, maxPacerWaitMs: 60_000 }),
+    });
+    assert.equal(competing.stopReason, "ambiguous-next");
+    assert.deepEqual(competing.imported.map(({ effectiveUrl }) => effectiveUrl), ["https://story.example/competing"]);
+
+    const carousel = await fetchChapterSequence({
+      firstUrl: "https://story.example/carousel",
+      fetchChapter: (url, signal) => mockFetchUrl(url, { signal, maxPacerWaitMs: 60_000 }),
+    });
+    assert.equal(carousel.stopReason, "complete", "an unrelated carousel Next link is ignored");
+    assert.deepEqual(carousel.imported.map(({ effectiveUrl }) => effectiveUrl), ["https://story.example/carousel"]);
+
+    const paged = await fetchChapterSequence({
+      firstUrl: "https://story.example/paged",
+      fetchChapter: (url, signal) => mockFetchUrl(url, { signal, maxPacerWaitMs: 60_000 }),
+    });
+    assert.equal(paged.stopReason, "complete");
+    assert.deepEqual(paged.imported.map(({ effectiveUrl }) => effectiveUrl), [
+      "https://story.example/paged",
+      "https://story.example/chapter-2",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalParser) Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: originalParser });
+    else delete (globalThis as { DOMParser?: unknown }).DOMParser;
+    dom.window.close();
+  }
+});
+
 test("generic chapter traversal accounts for redirects, resume state, and the 50 chapter boundary", async () => {
   const redirectRequests: string[] = [];
   const redirect = await fetchChapterSequence({
@@ -134,6 +288,35 @@ test("generic chapter traversal accounts for redirects, resume state, and the 50
   assert.equal(requests.length, 50);
   assert.equal(limit.imported.length, 50);
   assert.equal(limit.checkpoint.pendingUrl, "https://story.example/chapter/51");
+  assert.equal(limit.checkpoint.chaptersFetched, 50);
+  assert.equal(limit.checkpoint.limitReached, true);
+
+  const continuationRequests: string[] = [];
+  const continuation = await fetchChapterSequence({
+    initialState: limit.checkpoint,
+    fetchChapter: async (url) => {
+      continuationRequests.push(url);
+      const next = Number(url.split("/").at(-1)) + 1;
+      return chapter(url, `https://story.example/chapter/${next}`);
+    },
+  });
+  assert.equal(continuation.stopReason, "limit");
+  assert.equal(continuationRequests.length, 50);
+  assert.equal(continuationRequests[0], "https://story.example/chapter/51");
+  assert.equal(continuation.checkpoint.chaptersFetched, 100);
+  assert.equal(continuation.checkpoint.pendingUrl, "https://story.example/chapter/101");
+  assert.ok(continuation.checkpoint.visitedUrls.length <= 100);
+
+  const loopRequests: string[] = [];
+  const loopBack = await fetchChapterSequence({
+    initialState: limit.checkpoint,
+    fetchChapter: async (url) => {
+      loopRequests.push(url);
+      return chapter(url, "https://story.example/chapter/1");
+    },
+  });
+  assert.equal(loopBack.stopReason, "cycle");
+  assert.deepEqual(loopRequests, ["https://story.example/chapter/51"]);
 });
 
 test("generic chapter traversal discards a response completed after cancellation", async () => {
@@ -424,12 +607,23 @@ test("AO3 chapter fetch validates local HTML responses before queueing or export
   const chapterUrl = `${workUrl}/chapters/101`;
   const aliasUrl = "https://archiveofourown.org/chapters/101";
   const chapter2Url = `${workUrl}/chapters/102`;
+  const oneShotUrl = "https://archiveofourown.org/works/800/chapters/801";
   const loginUrl = `${workUrl}/chapters/201`;
   const adultUrl = `${workUrl}/chapters/202`;
   const staleUrl = `${workUrl}/chapters/301`;
   const crossSiteUrl = `${workUrl}/chapters/302`;
   const genericUrl = "https://story.example/redirect-to-ao3";
   const profileUrl = "https://archiveofourown.org/users/reader/pseuds/reader";
+  const oneShotTitle = "A Standalone AO3 Work";
+  const oneShotHtml = `<!doctype html><html lang="en"><body><div id="main">
+    <div class="work" id="work_800"><div id="work-skin"><div id="workskin">
+      <div class="preface group"><h2 class="title heading">${oneShotTitle}</h2></div>
+      <div id="chapters"><div class="chapter" id="chapter-801">
+        <div class="userstuff"><h3 class="landmark heading" id="work">Chapter Text</h3>
+          <p>Standalone prose appears with no chapter title heading. This work metadata provides its title.</p>
+        </div>
+      </div></div>
+    </div></div></div></div></body></html>`;
   const ao3Chapter = (id: string, title: string, prose: string, nextId?: string) => `
     <!doctype html><html lang="en"><body><div id="main">
       <div class="work" id="work_700">
@@ -455,6 +649,7 @@ test("AO3 chapter fetch validates local HTML responses before queueing or export
     [crossSiteUrl, { body: `<article><h1>Generic redirected page</h1><p>${"This page must never be imported as AO3 chapter prose. ".repeat(8)}</p></article>`, effectiveUrl: "https://story.example/readable" }],
     [genericUrl, { body: ao3Chapter("101", "Unexpected AO3 Chapter", "This response must not be treated as the requested generic story."), effectiveUrl: chapterUrl }],
     [profileUrl, { body: `<html><body><main><article><h1>Reader Profile</h1><p>${userPageProse}</p></article></main></body></html>`, effectiveUrl: profileUrl }],
+    [oneShotUrl, { body: oneShotHtml, effectiveUrl: oneShotUrl }],
   ]);
 
   globalThis.fetch = async (input) => {
@@ -502,6 +697,29 @@ test("AO3 chapter fetch validates local HTML responses before queueing or export
     assert.match(alias.content, /alias resolves to the same chapter/);
     const profile = await mockFetchUrl(profileUrl, { maxPacerWaitMs: 60_000 });
     assert.match(profile.content, /ordinary readable page extractor/);
+
+    const directOneShot = await mockFetchUrl(oneShotUrl, { maxPacerWaitMs: 60_000 });
+    assert.equal(directOneShot.title, oneShotTitle);
+    assert.match(directOneShot.content, /Standalone prose appears/);
+    const oneShot = await fetchChapterSequence({
+      firstUrl: oneShotUrl,
+      fetchChapter: (url, signal) => mockFetchUrl(url, { signal, maxPacerWaitMs: 60_000 }),
+    });
+    assert.equal(oneShot.stopReason, "complete");
+    assert.equal(oneShot.imported[0].title, oneShotTitle);
+    const oneShotChapter = {
+      id: "ao3-one-shot",
+      title: oneShot.imported[0].title,
+      content: oneShot.imported[0].content,
+      wordCount: countChapterWords(oneShot.imported[0].content),
+      sourceUrl: oneShotUrl,
+    };
+    const oneShotReader = createReaderModeHTML([oneShotChapter], { title: "One Shot Binder", author: "Fixture Author" });
+    assert.match(oneShotReader, new RegExp(oneShotTitle));
+    const oneShotEpub = await createEpubBlob([oneShotChapter], { title: "One Shot Binder", author: "Fixture Author" });
+    const oneShotZip = await JSZip.loadAsync(await oneShotEpub.arrayBuffer());
+    const oneShotXhtml = await oneShotZip.file("OEBPS/chapter_1.xhtml")!.async("string");
+    assert.match(oneShotXhtml, new RegExp(oneShotTitle));
   } finally {
     globalThis.fetch = originalFetch;
     if (originalParser) Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: originalParser });
@@ -519,11 +737,10 @@ test("generic HTML extraction prunes hidden text but retains visible descendants
   const effectiveUrl = "https://story.example/final/visibility-hidden-root";
   const hiddenProse = "INVISIBLE PROSE MUST NOT LEAK INTO THE CHAPTER. ".repeat(8);
   const visibleProse = "VISIBLE DESCENDANT PROSE BELONGS IN THE EXTRACTED CHAPTER. ".repeat(8);
-  const html = `<!doctype html><html><head><title>Visibility Regression</title></head><body><article>
-    <div style="visibility:hidden"><p>${hiddenProse}</p><a href="next-chapter">Next Chapter</a>
-      <div style="visibility:visible"><p>${visibleProse}</p></div>
-    </div>
-  </article></body></html>`;
+  const html = `<!doctype html><html><head><title>Visibility Regression</title></head><body>
+    <div style="visibility:hidden"><p>${hiddenProse}</p>
+      <div style="visibility:visible"><article><p>${visibleProse}</p></article></div>
+    </div><nav><a rel="next" href="next-chapter" aria-label="Next Chapter"></a></nav></body></html>`;
   globalThis.fetch = async () => new Response(html, {
     headers: { "X-Source-Url": effectiveUrl, "X-Source-Kind": "html" },
   });

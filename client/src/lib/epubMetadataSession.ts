@@ -9,6 +9,7 @@ import {
   type EpubMetadataField, type EpubMetadataPatch,
 } from "./epubMetadata";
 import type { EpubMetadataExport } from "./epubMetadataArchive";
+import { editorExportFilename } from "./exporters/filename";
 
 const OPF = "http://www.idpf.org/2007/opf";
 const EXPORT_TIMEOUT = 90_000;
@@ -95,6 +96,5 @@ export async function exportMetadataBook(book: MetadataBook, patch: EpubMetadata
 }
 
 export function metadataDownloadName(filename: string) {
-  const base = filename.replace(/\.epub$/i, "").replace(/[^a-zA-Z0-9_.-]+/g, "-").slice(0, 100).replace(/^[.\-_]+|[.\-_]+$/g, "");
-  return `${base || "book"}-metadata-edited.epub`;
+  return editorExportFilename(filename, "-metadata-edited.epub");
 }

@@ -1,6 +1,7 @@
 import { parseSafeEpubXml, type EpubPackage, type EpubReader } from "./epubPackage";
 import type { InspectionCover, InspectionDocument } from "./epubInspectionResult";
 import { preflightPngColorProfile } from "./pngColorProfile";
+import { getContentVisibilityState } from "./content/visibility";
 
 export const EPUB_CONTENT_LIMITS = {
   maxDocumentBytes: 2 * 1024 * 1024,
@@ -265,14 +266,16 @@ function localName(node: Node): string {
   return node.nodeType === Node.ELEMENT_NODE ? ((node as Element).localName || (node as Element).tagName).toLowerCase() : "";
 }
 
-function isHidden(element: Element): boolean {
-  if (element.hasAttribute("hidden") || element.getAttribute("aria-hidden")?.trim().toLowerCase() === "true") return true;
+function isInspectorExcluded(element: Element): boolean {
+  if (element.getAttribute("aria-hidden")?.trim().toLowerCase() === "true") return true;
   const style = element.getAttribute("style") ?? "";
-  return /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|mso-hide\s*:\s*all)\b/i.test(style);
+  return /(?:^|;)\s*mso-hide\s*:\s*all\b/i.test(style);
 }
 
 function appendReadableText(node: Node, output: string[], root?: Element): void {
-  const pending: Array<{ node: Node; closing: boolean }> = [{ node, closing: false }];
+  const pending: Array<{ node: Node; closing: boolean; inheritedTextHidden: boolean }> = [
+    { node, closing: false, inheritedTextHidden: false },
+  ];
   while (pending.length) {
     const entry = pending.pop();
     if (!entry) continue;
@@ -282,20 +285,22 @@ function appendReadableText(node: Node, output: string[], root?: Element): void 
       continue;
     }
     if (current.nodeType === Node.TEXT_NODE || current.nodeType === Node.CDATA_SECTION_NODE) {
-      output.push(current.nodeValue ?? "");
+      if (!entry.inheritedTextHidden) output.push(current.nodeValue ?? "");
       continue;
     }
     if (current.nodeType !== Node.ELEMENT_NODE) continue;
 
     const element = current as Element;
     const tag = localName(element);
-    if ((element !== root && UNSUPPORTED_CONTENT_TAGS.has(tag)) || isHidden(element)) continue;
+    if ((element !== root && UNSUPPORTED_CONTENT_TAGS.has(tag)) || isInspectorExcluded(element)) continue;
+    const visibility = getContentVisibilityState(element, entry.inheritedTextHidden);
+    if (visibility.omit) continue;
     const block = BLOCK_TAGS.has(tag);
     if (block) output.push(" ");
-    if (block) pending.push({ node: element, closing: true });
+    if (block) pending.push({ node: element, closing: true, inheritedTextHidden: false });
     for (let index = element.childNodes.length - 1; index >= 0; index -= 1) {
       const child = element.childNodes.item(index);
-      if (child) pending.push({ node: child, closing: false });
+      if (child) pending.push({ node: child, closing: false, inheritedTextHidden: visibility.hideText });
     }
   }
 }
@@ -338,15 +343,20 @@ function documentTitle(document: Document, path: string, position: number, navig
 
 function hasImageContent(document: Document): boolean {
   const body = firstDescendant(document.documentElement, "body") ?? document.documentElement;
-  const stack: Node[] = [body];
+  const stack: Array<{ element: Element; inheritedTextHidden: boolean }> = [{ element: body, inheritedTextHidden: false }];
   while (stack.length) {
-    const node = stack.pop();
-    if (!node || node.nodeType !== Node.ELEMENT_NODE) continue;
-    const tag = localName(node);
-    if (isHidden(node as Element)) continue;
-    if (tag === "img" || tag === "image" || tag === "svg" || tag === "picture") return true;
+    const current = stack.pop();
+    if (!current) continue;
+    const { element, inheritedTextHidden } = current;
+    const tag = localName(element);
+    if (isInspectorExcluded(element)) continue;
+    const visibility = getContentVisibilityState(element, inheritedTextHidden);
+    if (visibility.omit) continue;
+    if (!visibility.hideText && (tag === "img" || tag === "image" || tag === "svg" || tag === "picture")) return true;
     if (UNSUPPORTED_CONTENT_TAGS.has(tag)) continue;
-    for (const child of Array.from(node.childNodes)) stack.push(child);
+    for (const child of Array.from(element.children)) {
+      stack.push({ element: child, inheritedTextHidden: visibility.hideText });
+    }
   }
   return false;
 }

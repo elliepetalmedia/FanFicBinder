@@ -1,5 +1,5 @@
-import { lazy, Suspense } from "react";
-import { Switch, Route } from "wouter";
+import { Component, lazy, Suspense, useState, type ReactNode } from "react";
+import { Link, Switch, Route, useLocation, useRoute } from "wouter";
 import { AppProviders } from "./AppProviders";
 import Home from "@/pages/Home";
 
@@ -44,10 +44,32 @@ function RouteFallback() {
   );
 }
 
+class RouteErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <main className="min-h-[60vh] container mx-auto px-4 py-12" aria-labelledby="route-error-heading">
+        <h1 id="route-error-heading" className="font-serif text-2xl font-bold">This page couldn’t open</h1>
+        <p className="mt-3">Reload to request the page again. Reloading ends any unfinished work held only in this tab.</p>
+        <div className="mt-4 flex flex-wrap items-center gap-4">
+          <button type="button" className="rounded-md bg-primary px-4 py-2 text-primary-foreground"
+            onClick={() => window.location.reload()}>Reload page</button>
+          <Link href="/" className="text-primary underline">Return to binder</Link>
+        </div>
+      </main>
+    );
+  }
+}
+
 function Router() {
   return (
     <Switch>
-      <Route path="/" component={Home} />
       <Route path="/about" component={About} />
       <Route path="/contact" component={Contact} />
       <Route path="/privacy" component={Privacy} />
@@ -85,11 +107,22 @@ function Router() {
 }
 
 function App() {
+  const [location] = useLocation();
+  const [isHome] = useRoute("/");
+  // Keep this tab's unfinished entry and any in-flight autosave alive across route changes.
+  const [binderOpened, setBinderOpened] = useState(isHome);
+  if (isHome && !binderOpened) setBinderOpened(true);
+
   return (
     <AppProviders>
-      <Suspense fallback={<RouteFallback />}>
-        <Router />
-      </Suspense>
+      {binderOpened && <Home active={isHome} />}
+      {!isHome && (
+        <RouteErrorBoundary key={location}>
+          <Suspense fallback={<RouteFallback />}>
+            <Router />
+          </Suspense>
+        </RouteErrorBoundary>
+      )}
     </AppProviders>
   );
 }

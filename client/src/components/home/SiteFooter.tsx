@@ -2,7 +2,7 @@ import { Link } from "wouter";
 
 export function SiteFooter() {
   return (
-    <footer className="border-t border-border bg-card py-8 mt-12">
+    <footer className="border-t border-border bg-card pt-8 pb-[calc(2rem+env(safe-area-inset-bottom))] mt-12">
       <div className="container mx-auto px-4 flex flex-col md:flex-row justify-between items-center gap-4 text-sm text-muted-foreground">
         <p>&copy; 2025 Ellie Petal Media. All rights reserved.</p>
           <nav aria-label="Footer navigation" className="flex flex-wrap justify-center gap-x-6 gap-y-3">

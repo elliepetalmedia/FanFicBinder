@@ -20,6 +20,9 @@ export default function Privacy() {
         <p>
           No FanFicBinder account is required. Your binder drafts, including chapter text, metadata, cover image, formatting preferences, and import progress, are autosaved in IndexedDB in this browser until you clear them. Use Clear All in the binder, or remove this site's stored data in your browser's site-data settings.
         </p>
+        <p>
+          Unsubmitted Manual Entry stays in memory in this tab while you browse FanFicBinder. Selecting Save Chapter adds it to the autosaved binder.
+        </p>
       </PublicSection>
 
       <PublicSection title="URL fetching">

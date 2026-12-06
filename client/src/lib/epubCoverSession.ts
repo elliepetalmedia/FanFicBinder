@@ -7,6 +7,7 @@ import {
 } from "./epubCover";
 import { validateCoverPreviewPng, type PreparedCoverImage } from "./coverImage";
 import type { CoverExportRequest, CoverExportReply } from "./epubCoverWorkerProtocol";
+import { editorExportFilename } from "./exporters/filename";
 
 const EXPORT_TIME_MS = 90_000;
 
@@ -157,6 +158,5 @@ export async function exportCoverBook(source: CoverBook, review: CoverBookReview
 }
 
 export function coverDownloadName(filename: string) {
-  const base = filename.replace(/\.epub$/i, "").replace(/[^a-zA-Z0-9_.-]+/g, "-").slice(0, 100).replace(/^[.\-_]+|[.\-_]+$/g, "");
-  return `${base || "book"}-cover-edited.epub`;
+  return editorExportFilename(filename, "-cover-edited.epub");
 }

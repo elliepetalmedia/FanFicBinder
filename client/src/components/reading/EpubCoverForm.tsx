@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { trackCoverStudioEvent } from "@/lib/coverStudioAnalytics";
 import { trackEpubCoverEvent, type EpubCoverEvent } from "@/lib/epubCoverAnalytics";
+import { installUnsavedChangesNavigationGuard } from "@/lib/unsavedChangesNavigation";
 import type { CoverSettingsOptions, DecodedCoverImage, PreparedCoverImage } from "@/lib/coverImage";
 import type { CoverBook, CoverBookReview } from "@/lib/epubCoverSession";
 
@@ -75,6 +76,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   const [busy, setBusy] = useState<"book" | "image" | "review" | "export">();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [downloadRequested, setDownloadRequested] = useState(false);
   const [rejectedBookSelection, setRejectedBookSelection] = useState(false);
   const [inspectingName, setInspectingName] = useState("");
   const [previewError, setPreviewError] = useState("");
@@ -97,6 +99,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
     : undefined;
   const approvedOutput = studioImage?.status === "ready" ? studioImage.output : undefined;
   const output = approvedOutput ?? (image && preview?.image === image && preview.settings === settings ? preview.output : undefined);
+  const dirty = busy === "image" || (!downloadRequested && Boolean(image || approvedOutput || review || generated));
   const editingLocked = busy === "review" || busy === "export";
   const archiveLocked = busy === "export";
 
@@ -129,6 +132,22 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   useEffect(() => { if (book) workHeading.current?.focus(); }, [book]);
   useEffect(() => { if (review) reviewHeading.current?.focus(); }, [review]);
   useEffect(() => { if (error) errorNotice.current?.focus(); }, [error]);
+  useEffect(() => {
+    if (!dirty) return;
+    const removeNavigationGuard = installUnsavedChangesNavigationGuard(
+      () => dirty,
+      () => window.confirm("You have an unsaved cover change. Leave this page and discard it?"),
+    );
+    function preventLoss(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    window.addEventListener("beforeunload", preventLoss);
+    return () => {
+      removeNavigationGuard();
+      window.removeEventListener("beforeunload", preventLoss);
+    };
+  }, [dirty]);
 
   useEffect(() => {
     if (!image || !book || approvedOutput) return;
@@ -159,6 +178,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
   function discardExport() {
     setReview(undefined);
     setGenerated(undefined);
+    setDownloadRequested(false);
     releaseDownload();
   }
 
@@ -383,6 +403,7 @@ export function EpubCoverForm({ initialImage, analyticsContext }: EpubCoverFormP
       link.href = url;
       link.download = generated.filename;
       link.click();
+      setDownloadRequested(true);
       setStatus("Download requested. Check your browser’s downloads.");
       track("epub_cover_download_requested");
     } catch {

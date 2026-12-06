@@ -15,11 +15,28 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   const db = createBinderDatabase();
   const events: unknown[][] = [];
   const downloads: { blob: Blob; name: string }[] = [];
+  const downloadBlobs = new Map<string, Blob>();
+  let blockNextDownloadRequest = false;
   const requests: { source: string; signal: AbortSignal; reply: (response: Response) => void }[] = [];
   Object.assign(window, {
     gtag: (...args: unknown[]) => events.push(args),
-    saveAs: (blob: Blob, name: string) => downloads.push({ blob, name }),
     confirm: () => true,
+  });
+  t.mock.method(URL, "createObjectURL", (blob: Blob) => {
+    if (blockNextDownloadRequest) {
+      blockNextDownloadRequest = false;
+      throw new Error("Test browser blocked the first save");
+    }
+    const url = `blob:${window.location.origin}/fixture-${downloadBlobs.size}`;
+    downloadBlobs.set(url, blob);
+    return url;
+  });
+  document.addEventListener("click", (event) => {
+    const link = event.target;
+    if (!(link instanceof window.HTMLAnchorElement) || !link.download) return;
+    event.preventDefault();
+    assert.ok(downloadBlobs.has(link.href));
+    downloads.push({ blob: downloadBlobs.get(link.href)!, name: link.download });
   });
   const globals = {
     React, window, document, navigator: window.navigator, history: window.history, location: window.location, localStorage: window.localStorage,
@@ -75,6 +92,13 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
         element.click();
       }
     });
+  };
+  const prepare = async (format: string) => {
+    const requestCount = downloads.length;
+    await click(`Prepare ${format}`);
+    await until(() => [...document.querySelectorAll("button")].some((button) =>
+      button.textContent?.trim() === `Download ${format}`), "The file becomes ready for a separate download click");
+    assert.equal(downloads.length, requestCount, "Preparing does not request a download");
   };
   const field = async (id: string, value: string) => {
     const input = document.getElementById(id);
@@ -145,7 +169,7 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   await reply(stopped, "<title>Old Chapter</title><article><p>Old response.</p></article>");
   assert.equal(document.body.textContent!.includes("Fetching chapter…"), true);
   await field("url-input", work);
-  await reply(active, "<title>Accepted Fetch</title><article><p>Accepted generic text. “Café déjà vu.”</p></article>");
+  await reply(active, "<title>Accepted Fetch</title><article><p>Accepted generic text. “Café déjà vu.”</p></article>", 200, "https://example.test/final/new");
   await until(() => queue()[0] === "Accepted Fetch", "Generic chapter accepted");
   assert.equal((document.getElementById("url-input") as HTMLInputElement).value, work);
 
@@ -174,6 +198,34 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   assert.deepEqual(queue(), ["Accepted Fetch", "Chapter One", "Chapter Two", "Chapter Three"]);
   assert.equal(requests.length, 8, "Resume skips verified chapters");
 
+  const beforeRepeatedSource = queue().length;
+  await field("url-input", "https://example.test/new");
+  await click("Fetch Chapter");
+  await until(() => (document.getElementById("url-input") as HTMLInputElement).value === "", "Direct repeats are rejected in the UI");
+  assert.equal(requests.length, 8, "A saved requested URL is recognized before another fetch");
+  assert.equal(queue().length, beforeRepeatedSource);
+
+  await act(async () => root.unmount());
+  mounted = false;
+  root = createRoot(container);
+  mounted = true;
+  await act(async () => root.render(binderWithBanner()));
+  await until(() => ready() && queue().includes("Chapter Three"), "The redirect identity is restored from the saved binder");
+  await field("url-input", "https://example.test/new");
+  await click("Fetch Chapter");
+  await until(() => (document.getElementById("url-input") as HTMLInputElement).value === "", "The restored requested URL is recognized");
+  assert.equal(requests.length, 8, "Reload does not lose the requested source identity");
+
+  const beforeRedirectAlias = queue().length;
+  await field("url-input", "https://example.test/redirect-alias");
+  await click("Fetch Chapter");
+  const redirectAlias = await request(8, "https://example.test/redirect-alias");
+  await reply(redirectAlias, "<title>Alias response</title><article><p>Same chapter through a redirect alias.</p></article>", 200, "https://example.test/final/new");
+  await until(() => (document.getElementById("url-input") as HTMLInputElement).value === "",
+    "An effective redirect URL already in the binder is handled as a duplicate");
+  assert.equal(queue().length, beforeRedirectAlias, "A redirect alias cannot append the same chapter twice");
+  assert.equal(queue().filter((title) => title === "Accepted Fetch").length, 1);
+
   await until(ready, "Imported chapters are saved before Manual Entry");
   const writesBeforeManual = db.controls.writes;
   await click("Manual", '[role="tab"]');
@@ -193,12 +245,13 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
     manualNavigation.click();
     await wait(0);
   });
-  assert.equal(window.location.pathname, "/", "Canceling navigation retains unfinished Manual Entry");
+  assert.equal(window.location.pathname, "/privacy/", "Unfinished Manual Entry permits same-tab navigation");
+  await act(async () => window.history.replaceState(null, "", "/"));
   const beforeUnload = new window.Event("beforeunload", { cancelable: true });
   window.dispatchEvent(beforeUnload);
   assert.equal(beforeUnload.defaultPrevented, true, "A pending Manual Entry warns on browser exit");
   await click("Close");
-  assert.equal(manualConfirmations, 2, "Navigation and closing the form each request confirmation");
+  assert.equal(manualConfirmations, 1, "Closing the form requests discard confirmation");
   assert.equal(document.querySelector('[role="dialog"]'), dialog, "Canceling discard keeps the dialog open");
   assert.equal((document.getElementById("chapter-title") as HTMLInputElement).value, "Manual Chapter");
   assert.equal((document.getElementById("chapter-content") as HTMLTextAreaElement).value, "Manual plain text 你好世界.");
@@ -221,13 +274,20 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   await click("Close");
   const manualChapter = [...document.querySelectorAll("h3")].find(({ textContent }) => textContent === "Manual Chapter");
   assert.match(manualChapter?.parentElement?.textContent ?? "", /About 5 words/);
+  await prepare("EPUB");
+  blockNextDownloadRequest = true;
+  await click("Download EPUB");
+  assert.equal(downloads.length, 0);
   await click("Download EPUB");
   await until(() => downloads.length === 1, "EPUB download requested");
   await click("Reader Mode");
   const readerButton = Array.from(document.querySelectorAll("button"))
-    .find((button) => button.textContent?.trim().startsWith("Download Reader Mode"));
+    .find((button) => button.textContent?.trim().startsWith("Prepare Reader Mode"));
   assert.ok(readerButton);
   await act(async () => { readerButton.click(); readerButton.click(); });
+  await until(() => document.body.textContent!.includes("File ready to download."), "Reader file prepared once");
+  assert.equal(downloads.length, 1);
+  await click("Download Reader Mode");
   await until(() => downloads.length === 2, "Reader download requested");
   await click("Download Reader Mode");
   await until(() => downloads.length === 3, "Second intentional Reader download requested");
@@ -254,11 +314,12 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
     send_to: "G-JSR0ENQPEY", page_location: "https://fanficbinder.com/", page_referrer: "",
   }]));
   await field("book-language", "incorrect language");
-  await click("Download Reader Mode");
+  await click("Prepare Reader Mode");
   assert.equal(downloads.length, 3, "Validation blocks the download request");
   assert.equal(events.length, expectedNames.length);
   await field("book-language", "");
   Object.assign(window, { "ga-disable-G-JSR0ENQPEY": true });
+  await prepare("Reader Mode");
   await click("Download Reader Mode");
   await until(() => downloads.length === 4, "Opting out of analytics still permits download");
   assert.equal(events.length, expectedNames.length);
@@ -277,7 +338,7 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   await until(ready, "Retry should reinitialize against the current saved revision");
   assert.equal(await loadBinderSnapshot().then((loaded) => loaded.ok && loaded.snapshot?.bookTitle), "Edited During Write Failure");
   await click("Fetch Chapter");
-  const cleared = await request(8, "https://example.test/clear");
+  const cleared = await request(9, "https://example.test/clear");
   await click("Clear All");
   assert.equal(cleared.signal.aborted, true);
   await reply(cleared, "<title>Old Chapter</title><article><p>Late clear result.</p></article>");
@@ -285,7 +346,7 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   assert.equal(await loadBinderSnapshot().then((loaded) => loaded.ok && loaded.snapshot), null);
   await field("url-input", "https://example.test/unmount");
   await click("Fetch Chapter");
-  const unmounted = await request(9, "https://example.test/unmount");
+  const unmounted = await request(10, "https://example.test/unmount");
   await act(async () => root.unmount());
   mounted = false;
   assert.equal(unmounted.signal.aborted, true);
@@ -330,7 +391,7 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   await until(ready, "Metadata-only draft restored on reload");
   assert.equal((document.getElementById("book-title") as HTMLInputElement).value, "Last Rapid Edit");
 
-  const privacy = document.querySelector<HTMLAnchorElement>(".fixed a[href='/privacy/']");
+  const privacy = document.querySelector<HTMLAnchorElement>("aside[aria-label='Privacy disclosure'] a[href='/privacy/']");
   assert.ok(privacy);
   db.controls.writeGate = new Promise((resolve) => { finishWrite = resolve; });
   await field("author-name", "Pending banner navigation");
@@ -481,6 +542,7 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   assert.deepEqual(withUnreadableCover.snapshot?.cover, cover);
   assert.equal(withUnreadableCover.snapshot?.bookTitle, "Edit while cover unavailable");
   const beforeCoverlessDownload = downloads.length;
+  await prepare("EPUB");
   await click("Download EPUB");
   await until(() => downloads.length === beforeCoverlessDownload + 1, "An unavailable cover can be omitted from EPUB output");
   const withoutPreview = await JSZip.loadAsync(await downloads.at(-1)!.blob.arrayBuffer());

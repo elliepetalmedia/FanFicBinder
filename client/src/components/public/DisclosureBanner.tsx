@@ -27,7 +27,8 @@ export function DisclosureBanner() {
   if (!isVisible) return null;
 
   return (
-    <div className="fixed bottom-3 left-3 right-3 z-[60] mx-auto max-w-3xl rounded-lg border border-border bg-card p-4 shadow-lg">
+    <aside aria-label="Privacy disclosure"
+      className="mx-auto my-3 w-[calc(100%-1.5rem)] max-w-3xl rounded-lg border border-border bg-card p-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-muted-foreground leading-relaxed">
           FanFicBinder uses Google Analytics and offers optional Ko-fi donations. Exports are generated in your browser. Read the{" "}
@@ -40,6 +41,6 @@ export function DisclosureBanner() {
           Got it
         </Button>
       </div>
-    </div>
+    </aside>
   );
 }

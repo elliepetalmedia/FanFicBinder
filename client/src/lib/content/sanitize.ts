@@ -9,7 +9,7 @@ const SAFE_ELEMENTS = new Set([
 ]);
 
 const GLOBAL_ATTRIBUTES = new Set(["class", "dir", "lang", "title"]);
-const SAFE_FRAGMENT_ID = /^[A-Za-z_][A-Za-z0-9_.:-]{0,255}$/;
+const SAFE_FRAGMENT_ID = /^[A-Za-z_][A-Za-z0-9_.-]{0,255}$/;
 const ELEMENT_ATTRIBUTES: Record<string, Set<string>> = {
   a: new Set(["href"]),
   img: new Set(["alt", "height", "src", "width"]),
@@ -21,6 +21,8 @@ const ELEMENT_ATTRIBUTES: Record<string, Set<string>> = {
 export interface SanitizeContentOptions {
   /** Enables local fragment preservation and scopes IDs to one exported chapter. */
   fragmentPrefix?: string;
+  /** Rewrites links that point to another chapter included in the same export. */
+  resolveChapterLink?: (target: URL) => string | undefined;
 }
 
 function escapedPlainText(content: string): string {
@@ -78,23 +80,99 @@ function localFragment(value: string, sourceUrl?: string): { local: true; id: st
   return { local: false };
 }
 
-function scopedFragmentIds(body: Element, prefix: string): Map<string, string> {
+function generatedFragmentId(sourceId: string, prefix: string): string {
+  if (SAFE_FRAGMENT_ID.test(sourceId)) return prefix + sourceId;
+
+  const encoded = Array.from(sourceId, (character) => character.codePointAt(0)!.toString(16)).join("-");
+  if (encoded.length <= 200) return `${prefix}target-${encoded || "empty"}`;
+
+  let hash = 2166136261;
+  for (let index = 0; index < sourceId.length; index += 1) {
+    hash = Math.imul(hash ^ sourceId.charCodeAt(index), 16777619);
+  }
+  return `${prefix}target-${(hash >>> 0).toString(16)}`;
+}
+
+function scopedFragmentIds(body: Element, prefix: string, apply = true): Map<string, string> {
   const sourceToExported = new Map<string, string>();
   const used = new Set<string>();
-  for (const element of Array.from(body.querySelectorAll("[id]"))) {
-    const sourceId = element.getAttribute("id") ?? "";
-    if (!SAFE_FRAGMENT_ID.test(sourceId)) {
+  for (const element of Array.from(body.querySelectorAll("[id], a[name]"))) {
+    const sourceIds = [element.getAttribute("id"), element.localName.toLowerCase() === "a" ? element.getAttribute("name") : null]
+      .filter((sourceId): sourceId is string => sourceId !== null && sourceId.length > 0);
+    if (sourceIds.length === 0) {
       element.removeAttribute("id");
+      if (element.localName.toLowerCase() === "a") element.removeAttribute("name");
       continue;
     }
-    let exportedId = prefix + sourceId;
+    const baseId = generatedFragmentId(sourceIds[0], prefix);
+    let exportedId = baseId;
     let suffix = 2;
-    while (used.has(exportedId)) exportedId = `${prefix}${sourceId}-${suffix++}`;
+    while (used.has(exportedId)) exportedId = `${baseId}-${suffix++}`;
     used.add(exportedId);
-    if (!sourceToExported.has(sourceId)) sourceToExported.set(sourceId, exportedId);
-    element.setAttribute("id", exportedId);
+    for (const sourceId of sourceIds) {
+      if (!sourceToExported.has(sourceId)) sourceToExported.set(sourceId, exportedId);
+    }
+    if (apply) {
+      element.setAttribute("id", exportedId);
+      element.removeAttribute("name");
+    }
   }
   return sourceToExported;
+}
+
+function preparedBody(content: string): HTMLElement {
+  const document = new DOMParser().parseFromString(`<body>${content}</body>`, "text/html");
+  const body = document.body;
+  pruneHiddenContent(body);
+
+  body.querySelectorAll("*").forEach((element) => {
+    if (!element.isConnected) return;
+    const elementName = element.localName.toLowerCase();
+    if (SAFE_ELEMENTS.has(elementName)) return;
+    const children = Array.from(element.childNodes);
+    if (CONTENT_BLOCK_ELEMENTS.has(elementName)) {
+      const block = document.createElement("div");
+      if (element.hasAttribute("id")) block.setAttribute("id", element.getAttribute("id") ?? "");
+      block.append(...children);
+      element.replaceWith(block);
+    } else if (element.hasAttribute("id")) {
+      const descendants = Array.from(element.children);
+      let containsBlock = false;
+      while (descendants.length > 0 && !containsBlock) {
+        const descendant = descendants.pop()!;
+        if (CONTENT_BLOCK_ELEMENTS.has(descendant.localName.toLowerCase())) {
+          containsBlock = true;
+          break;
+        }
+        descendants.push(...Array.from(descendant.children));
+      }
+      if (containsBlock) {
+        const marker = document.createElement("span");
+        marker.setAttribute("id", element.getAttribute("id") ?? "");
+        element.replaceWith(marker, ...children);
+        return;
+      }
+      const wrapper = document.createElement("span");
+      wrapper.setAttribute("id", element.getAttribute("id") ?? "");
+      wrapper.append(...children);
+      element.replaceWith(wrapper);
+    } else {
+      element.replaceWith(...children);
+    }
+  });
+  return body;
+}
+
+/** Returns the exact chapter-scoped targets produced by sanitizeContent. */
+export function getScopedFragmentIdMap(content: string, fragmentPrefix: string): Map<string, string> {
+  if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") return new Map();
+  try {
+    const body = preparedBody(content);
+    const prefix = fragmentPrefix.replace(/[^A-Za-z0-9_-]/g, "-");
+    return scopedFragmentIds(body, prefix, false);
+  } catch {
+    return new Map();
+  }
 }
 
 export function sanitizeContent(content: string, sourceUrl?: string, options: SanitizeContentOptions = {}): string {
@@ -103,24 +181,7 @@ export function sanitizeContent(content: string, sourceUrl?: string, options: Sa
   }
 
   try {
-    const doc = new DOMParser().parseFromString(`<body>${content}</body>`, "text/html");
-    const body = doc.body;
-    pruneHiddenContent(body);
-
-    body.querySelectorAll("*").forEach((element) => {
-      if (!element.isConnected) return;
-      const elementName = element.localName.toLowerCase();
-      if (!SAFE_ELEMENTS.has(elementName)) {
-        const children = Array.from(element.childNodes);
-        if (CONTENT_BLOCK_ELEMENTS.has(elementName)) {
-          const block = doc.createElement("div");
-          block.append(...children);
-          element.replaceWith(block);
-        } else {
-          element.replaceWith(...children);
-        }
-      }
-    });
+    const body = preparedBody(content);
 
     const fragmentPrefix = options.fragmentPrefix?.replace(/[^A-Za-z0-9_-]/g, "-");
     const fragmentIds = fragmentPrefix ? scopedFragmentIds(body, fragmentPrefix) : new Map<string, string>();
@@ -145,6 +206,11 @@ export function sanitizeContent(content: string, sourceUrl?: string, options: Sa
           }
           try {
             const target = new URL(attribute.value, sourceUrl);
+            const chapterLink = options.resolveChapterLink?.(target);
+            if (chapterLink) {
+              element.setAttribute("href", chapterLink);
+              return;
+            }
             if (["http:", "https:", "mailto:", "tel:"].includes(target.protocol) && !target.username && !target.password) {
               element.setAttribute("href", target.href);
               return;

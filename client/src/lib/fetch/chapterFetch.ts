@@ -1,8 +1,21 @@
 import { Readability } from "@mozilla/readability";
 import { getAutomatedFetchRestriction } from "@shared/automated-source-policy";
+import {
+  areSameChapterSourceUrls,
+  chapterSourceIdentity,
+  chapterUrlIdentity,
+  hasDuplicateChapterSource,
+  validateFetchUrl,
+} from "../chapterIdentity";
 import { normalizeLanguageTag, plainTextToChapterContent } from "../chapter";
-import { pruneHiddenContent } from "../content/visibility";
-import { isAo3ChapterSourceUrl, isAo3Host, parseAo3ChapterResponse, parseAo3Metadata } from "../sources/ao3";
+import { getContentVisibilityState, pruneHiddenContent } from "../content/visibility";
+import {
+  isAo3ChapterSourceUrl,
+  isAo3Host,
+  parseAo3ChapterResponse,
+  parseAo3Metadata,
+} from "../sources/ao3";
+export { ao3ChapterIdentity, areSameChapterSourceUrls, chapterSourceIdentity, chapterUrlIdentity, hasDuplicateChapterSource, validateFetchUrl } from "../chapterIdentity";
 import {
   classifyProxyFailure,
   createProxyPacer,
@@ -20,6 +33,7 @@ export interface FetchChapterResult {
   title: string;
   content: string;
   nextUrl?: string | null;
+  nextUrlAmbiguous?: true;
   effectiveUrl?: string;
   language?: string;
 }
@@ -34,6 +48,7 @@ export interface FetchChapterSequenceCheckpoint {
   pendingUrl: string;
   visitedUrls: string[];
   chaptersFetched: number;
+  limitReached?: true;
   retryAfterAt?: string;
   retryAfterLocal?: true;
 }
@@ -41,6 +56,8 @@ export interface FetchChapterSequenceCheckpoint {
 export interface FetchChapterSequenceOptions {
   firstUrl?: string;
   initialState?: FetchChapterSequenceCheckpoint;
+  existingUrls?: Iterable<string>;
+  existingChapters?: Array<{ sourceUrl?: string; requestedUrl?: string; ao3Source?: { workId: string; chapterId: string } }>;
   signal?: AbortSignal;
   fetchChapter: (url: string, signal?: AbortSignal) => Promise<FetchChapterResult>;
   onChapter?: (chapter: FetchChapterResult & { sourceUrl: string; effectiveUrl: string }) => void | Promise<void>;
@@ -52,10 +69,11 @@ export interface FetchChapterSequenceOptions {
 export interface FetchChapterSequenceOutcome {
   imported: Array<FetchChapterResult & { sourceUrl: string; effectiveUrl: string }>;
   checkpoint: FetchChapterSequenceCheckpoint;
-  stopReason: "complete" | "cycle" | "limit" | "cancelled" | "invalid-next" | "paused";
+  stopReason: "complete" | "cycle" | "limit" | "cancelled" | "invalid-next" | "ambiguous-next" | "paused";
 }
 
 const GENERIC_CHAPTER_LIMIT = 50;
+const MAX_SEQUENCE_HISTORY = 100;
 const MAX_SEQUENCE_RETRY_WAIT_MS = 60_000;
 const MAX_SEQUENCE_RETRIES = 3;
 
@@ -81,22 +99,6 @@ function waitForSequenceRetry(milliseconds: number, signal?: AbortSignal): Promi
     };
     signal?.addEventListener("abort", onAbort, { once: true });
   });
-}
-
-export function validateFetchUrl(url: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error("Enter a valid URL that starts with http:// or https://.");
-  }
-  if (!["http:", "https:"].includes(parsed.protocol)) {
-    throw new Error("Only HTTP and HTTPS URLs can be fetched.");
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("URLs containing credentials cannot be fetched.");
-  }
-  return parsed;
 }
 
 function validateAutomatedFetchUrl(url: string): URL {
@@ -220,21 +222,93 @@ export function findFallbackContent(doc: Document): string {
  * AO3 whole-work imports use a deterministic chapter manifest instead
  * (`@/lib/importer/workImporter`) and must not rely on this traversal.
  */
-export function findNextChapterUrl(doc: Document): string | null {
-  const links = Array.from(doc.querySelectorAll("a"));
-  for (const link of links) {
-    const text = (link.textContent || "").trim().toLowerCase();
+interface NextChapterNavigation {
+  url: string | null;
+  ambiguous: boolean;
+}
 
-    if (text.includes("work") || text.includes("series") || text.includes("book") || text.includes("volume")) {
-      continue;
-    }
-
-    if (text === "next" || text === "next chapter" || text === "next >" || text === ">") {
-      return link.href;
-    }
+function isVisibleNextLink(link: HTMLAnchorElement): boolean {
+  const ancestry: Element[] = [];
+  for (let element: Element | null = link; element; element = element.parentElement) {
+    if (element.hasAttribute("inert") || element.getAttribute("aria-hidden")?.toLowerCase() === "true") return false;
+    if (element.getAttribute("aria-disabled")?.toLowerCase() === "true") return false;
+    if (Array.from(element.classList).some((name) => ["hidden", "d-none", "is-hidden", "u-hidden"].includes(name))) return false;
+    ancestry.push(element);
   }
+  let inheritedHidden = false;
+  for (const element of ancestry.reverse()) {
+    const visibility = getContentVisibilityState(element, inheritedHidden);
+    if (visibility.omit) return false;
+    inheritedHidden = visibility.hideText;
+  }
+  return !inheritedHidden;
+}
 
-  return null;
+function isNextLinkUsable(link: HTMLAnchorElement, baseUrl: string): string | null {
+  if (!link.hasAttribute("href") || !(link.getAttribute("href") ?? "").trim() ||
+    (link.getAttribute("href") ?? "").trim().startsWith("#") ||
+    link.hasAttribute("disabled") || link.getAttribute("aria-disabled")?.toLowerCase() === "true" ||
+    !isVisibleNextLink(link)) return null;
+  try {
+    const target = new URL(link.getAttribute("href")!.trim(), baseUrl);
+    return target.protocol === "http:" || target.protocol === "https:" ? target.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isChapterNavigationLink(link: HTMLAnchorElement): boolean {
+  for (let element: Element | null = link; element; element = element.parentElement) {
+    const context = `${element.tagName} ${element.id} ${element.className} ${element.getAttribute("aria-label") ?? ""}`;
+    if (element.localName === "nav" && /chapter|story|episode/i.test(context)) return true;
+    if (/chapter|pagination|pager|page-nav/i.test(context)) return true;
+  }
+  return false;
+}
+
+function hasChapterUrlCue(target: string, base: string): boolean {
+  try {
+    const url = new URL(target, base);
+    return /(?:^|[\/_-])chapters?(?:$|[\/_-])|(?:^|[\/_-])episodes?(?:$|[\/_-])/i.test(url.pathname) ||
+      Array.from(url.searchParams.keys()).some((key) => /^(?:chapter|episode)$/i.test(key));
+  } catch {
+    return false;
+  }
+}
+
+function nextChapterNavigation(doc: Document): NextChapterNavigation {
+  const links = Array.from(doc.querySelectorAll<HTMLAnchorElement>("a"));
+  const usable = links.flatMap((link) => {
+    const url = isNextLinkUsable(link, doc.baseURI);
+    return url ? [{ link, url }] : [];
+  });
+  const explicit = usable.filter(({ link }) =>
+    link.getAttribute("rel")?.split(/\s+/).some((relation) => relation.toLowerCase() === "next"),
+  );
+  const explicitUrls = Array.from(new Set(explicit.map(({ url }) => url)));
+  if (explicitUrls.length === 1) return { url: explicitUrls[0], ambiguous: false };
+  if (explicitUrls.length > 1) return { url: null, ambiguous: true };
+
+  const labels = new Set(["next", "next chapter", "next >", ">", "next »", "next ›"]);
+  const candidates = usable.flatMap(({ link, url }) => {
+    const label = (link.getAttribute("aria-label") || link.getAttribute("title") || link.textContent || "")
+      .replace(/\s+/g, " ").trim().toLowerCase();
+    return labels.has(label) ? [{ link, url, label }] : [];
+  });
+  const reliableUrls = Array.from(new Set(candidates.filter(({ link, label, url }) =>
+    label === "next chapter" || isChapterNavigationLink(link) || hasChapterUrlCue(url, doc.baseURI),
+  ).map(({ url }) => url)));
+  if (reliableUrls.length === 1) return { url: reliableUrls[0], ambiguous: false };
+  if (reliableUrls.length > 1) return { url: null, ambiguous: true };
+
+  const possibleUrls = Array.from(new Set(candidates.map(({ url }) => url)));
+  return possibleUrls.length > 1
+    ? { url: null, ambiguous: true }
+    : { url: null, ambiguous: false };
+}
+
+export function findNextChapterUrl(doc: Document): string | null {
+  return nextChapterNavigation(doc).url;
 }
 
 function sourceHostMatches(url: URL, domain: string): boolean {
@@ -253,12 +327,6 @@ function plainTextTitle(sourceUrl: string): string {
   return title.replace(/\.(?:txt|text)$/i, "").replace(/[-_]+/g, " ").trim() || "Imported Text";
 }
 
-export function chapterUrlIdentity(url: string): string {
-  const identity = validateFetchUrl(url);
-  identity.hash = "";
-  return identity.toString();
-}
-
 export async function fetchChapterSequence(
   options: FetchChapterSequenceOptions,
 ): Promise<FetchChapterSequenceOutcome> {
@@ -266,15 +334,34 @@ export async function fetchChapterSequence(
   let currentUrl = prior ? prior.pendingUrl : options.firstUrl || "";
   if (currentUrl) validateAutomatedFetchUrl(currentUrl);
   const visited = new Set((prior?.visitedUrls ?? []).map(chapterUrlIdentity));
+  const visitedSources = [...(prior?.visitedUrls ?? [])];
+  const existingUrls: string[] = [];
+  for (const url of Array.from(options.existingUrls ?? [])) {
+    try {
+      chapterSourceIdentity(url);
+      existingUrls.push(url);
+    } catch {
+      // Invalid legacy source URLs cannot identify a duplicate.
+    }
+  }
   let chaptersFetched = prior?.chaptersFetched ?? 0;
+  let fetchedThisRun = 0;
   let retryWaitMs = 0;
   const imported: FetchChapterSequenceOutcome["imported"] = [];
-  const makeCheckpoint = (pendingUrl: string, retryAfterAt?: string, local?: true): FetchChapterSequenceCheckpoint => ({
+  const makeCheckpoint = (
+    pendingUrl: string,
+    retryAfterAt?: string,
+    local?: true,
+    limitReached?: true,
+  ): FetchChapterSequenceCheckpoint => ({
     pendingUrl,
-    visitedUrls: Array.from(visited),
+    visitedUrls: Array.from(visited).slice(-MAX_SEQUENCE_HISTORY),
     chaptersFetched,
+    ...(limitReached ? { limitReached } : {}),
     ...(retryAfterAt ? { retryAfterAt, ...(local ? { retryAfterLocal: local } : {}) } : {}),
   });
+  const wasVisited = (url: string) => visited.has(chapterUrlIdentity(url)) ||
+    visitedSources.some((previous) => areSameChapterSourceUrls(previous, url));
 
   if (prior?.retryAfterAt) {
     let remaining: bigint;
@@ -302,13 +389,13 @@ export async function fetchChapterSequence(
     }
   }
 
-  while (currentUrl && chaptersFetched < GENERIC_CHAPTER_LIMIT) {
+  while (currentUrl && fetchedThisRun < GENERIC_CHAPTER_LIMIT) {
     if (options.signal?.aborted) {
       return { imported, checkpoint: makeCheckpoint(currentUrl), stopReason: "cancelled" };
     }
 
     const requestedIdentity = chapterUrlIdentity(currentUrl);
-    if (visited.has(requestedIdentity)) {
+    if (wasVisited(currentUrl)) {
       const checkpoint = makeCheckpoint("");
       options.onCheckpoint?.(checkpoint);
       return { imported, checkpoint, stopReason: "cycle" };
@@ -364,21 +451,35 @@ export async function fetchChapterSequence(
 
     const effectiveUrl = result.effectiveUrl ? validateAutomatedFetchUrl(result.effectiveUrl).toString() : currentUrl;
     const effectiveIdentity = chapterUrlIdentity(effectiveUrl);
-    if (visited.has(effectiveIdentity)) {
+    if (wasVisited(effectiveUrl)) {
       const checkpoint = makeCheckpoint("");
       options.onCheckpoint?.(checkpoint);
       return { imported, checkpoint, stopReason: "cycle" };
     }
 
     const chapter = { ...result, sourceUrl: currentUrl, effectiveUrl };
-    await options.onChapter?.(chapter);
+    const existedBeforeFetch = [currentUrl, effectiveUrl].some((url) =>
+      existingUrls.some((previous) => areSameChapterSourceUrls(previous, url)) ||
+      hasDuplicateChapterSource(url, options.existingChapters ?? []),
+    );
+    if (!existedBeforeFetch) {
+      await options.onChapter?.(chapter);
+    }
     if (options.signal?.aborted) {
       return { imported, checkpoint: makeCheckpoint(currentUrl), stopReason: "cancelled" };
     }
     visited.add(requestedIdentity);
     visited.add(effectiveIdentity);
+    visitedSources.push(currentUrl, effectiveUrl);
     chaptersFetched += 1;
+    fetchedThisRun += 1;
     imported.push(chapter);
+
+    if (result.nextUrlAmbiguous) {
+      const checkpoint = makeCheckpoint("");
+      options.onCheckpoint?.(checkpoint);
+      return { imported, checkpoint, stopReason: "ambiguous-next" };
+    }
 
     let nextUrl = "";
     if (result.nextUrl) {
@@ -391,14 +492,15 @@ export async function fetchChapterSequence(
       }
     }
     const nextIdentity = nextUrl ? chapterUrlIdentity(nextUrl) : "";
-    const isCycle = Boolean(nextIdentity && visited.has(nextIdentity));
+    const isCycle = Boolean(nextIdentity && wasVisited(nextUrl));
     const pendingUrl = isCycle ? "" : nextUrl;
-    const checkpoint = makeCheckpoint(pendingUrl);
+    const checkpoint = makeCheckpoint(pendingUrl, undefined, undefined,
+      Boolean(nextUrl && fetchedThisRun >= GENERIC_CHAPTER_LIMIT) ? true : undefined);
     options.onCheckpoint?.(checkpoint);
 
     if (isCycle) return { imported, checkpoint, stopReason: "cycle" };
     if (!nextUrl) return { imported, checkpoint, stopReason: "complete" };
-    if (chaptersFetched >= GENERIC_CHAPTER_LIMIT) {
+    if (fetchedThisRun >= GENERIC_CHAPTER_LIMIT) {
       return { imported, checkpoint, stopReason: "limit" };
     }
     currentUrl = nextUrl;
@@ -432,8 +534,11 @@ export async function mockFetchUrl(
 
     if (isAo3ChapterSourceUrl(parsedUrl.href) || isAo3ChapterSourceUrl(fetched.effectiveUrl)) {
       const response = parseAo3ChapterResponse(fetched.content, parsedUrl.toString(), fetched.effectiveUrl);
+      const metadataTitle = parseAo3Metadata(fetched.content)?.title;
       return {
-        title: response.section.title || "Unknown Chapter",
+        title: response.section.title !== "Unknown Chapter"
+          ? response.section.title
+          : metadataTitle || "Unknown Chapter",
         content: response.section.content,
         nextUrl: response.nextUrl,
         effectiveUrl: fetched.effectiveUrl,
@@ -447,7 +552,7 @@ export async function mockFetchUrl(
     const base = doc.createElement("base");
     base.href = fetched.effectiveUrl;
     doc.head.appendChild(base);
-    const nextUrl = findNextChapterUrl(doc);
+    const nextNavigation = nextChapterNavigation(doc);
     pruneHiddenContent(doc.body);
     doc.body.removeAttribute("style");
     doc.body.querySelectorAll("[style]").forEach((element) => element.removeAttribute("style"));
@@ -473,7 +578,9 @@ export async function mockFetchUrl(
     return {
       title: article.title || "Unknown Chapter",
       content: article.content,
-      nextUrl,
+      ...(nextNavigation.ambiguous
+        ? { nextUrlAmbiguous: true as const }
+        : { nextUrl: nextNavigation.url }),
       effectiveUrl: fetched.effectiveUrl,
       language: normalizeLanguageTag(doc.documentElement.lang),
     };
