@@ -334,3 +334,11 @@ analytics regressions, and prerendered route checks.
 ## License
 
 MIT License
+
+### Mobile browser regression tests
+
+After `npm ci` and `npm run build`, run `npm run test:mobile` with an already installed Playwright or Playwright Core and its compatible browser. The suite starts a temporary loopback-only static server, blocks non-local network requests, and uses a synthetic AO3 error response and synthetic book content. It does not contact AO3, upload files, deploy, or require an account.
+
+For the existing Windows browser toolkit, set `FANFICBINDER_BROWSER_TOOLKIT` to its approved directory and `FANFICBINDER_MOBILE_CHANNEL=msedge` (Chromium engine). Alternatively, set `FANFICBINDER_MOBILE_BROWSER` to an existing compatible browser executable. The default engine is Chromium; set `FANFICBINDER_MOBILE_ENGINE=webkit` for a separate WebKit run when available. No browser is installed automatically. A missing browser or test failure is an unsuccessful run, not a pass.
+
+Run both engines when validating mobile changes. The browser suite checks narrow layouts, scrolling headers, readable inputs, touch targets, first-visit and returning disclosure behavior, persistent AO3 detection recovery, and an actual separate-tap EPUB download. Browser emulation does not replace iPhone Safari, Android Chrome, native file/reader handoff, or a live public AO3 import check.

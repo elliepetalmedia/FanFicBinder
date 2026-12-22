@@ -80,6 +80,16 @@
         page_referrer: analyticsPageUrl(document.referrer, true)
       });
     </script>
+    <!-- Apply the saved disclosure preference before the prerendered page paints. -->
+    <script id="privacy-disclosure-prepaint">
+      try {
+        if (localStorage.getItem("fanficbinder-disclosure-dismissed") === "true") {
+          document.documentElement.classList.add("privacy-disclosure-dismissed");
+        }
+      } catch {
+        // If storage is unavailable, keep the notice visible.
+      }
+    </script>
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-JSR0ENQPEY"></script>
 
     <meta charset="UTF-8" />

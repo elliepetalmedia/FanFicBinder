@@ -54,12 +54,12 @@ export function PublicPageShell({
 
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground font-sans">
-      <header className={`border-b border-border bg-card/95 py-5 z-10 backdrop-blur ${route?.path.startsWith("/tools/") ? "" : "sticky top-0"}`}>
+      <header className={`public-page-header border-b border-border bg-card/95 py-5 z-10 backdrop-blur ${route?.path.startsWith("/tools/") ? "" : "lg:sticky lg:top-0"}`}>
         <div className="container mx-auto px-4 max-w-4xl">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto_1fr] md:items-center mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 md:grid md:grid-cols-[1fr_auto_1fr] md:items-center mb-4">
             <Link
               href="/"
-              className="inline-flex items-center gap-1 justify-self-start text-sm font-medium text-primary hover:text-primary/80 transition-colors"
+              className="inline-flex min-h-11 items-center gap-1 justify-self-start text-sm font-medium text-primary hover:text-primary/80 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:min-h-0"
             >
               <ChevronLeft aria-hidden="true" className="w-4 h-4" />
               Back to Binder
@@ -67,7 +67,7 @@ export function PublicPageShell({
             <div className="justify-self-center">
               <KofiButton />
             </div>
-            <SiteNavigation />
+            <div className="w-full md:w-auto"><SiteNavigation /></div>
           </div>
           {breadcrumbItems.length > 0 ? (
             <nav aria-label="Breadcrumb" className="mb-4 text-sm text-muted-foreground">
@@ -78,7 +78,7 @@ export function PublicPageShell({
                     {index === breadcrumbItems.length - 1 ? (
                       <span className="text-foreground">{item.label}</span>
                     ) : (
-                      <Link href={getCanonicalPath(item.href)} className="hover:text-primary transition-colors">
+                      <Link href={getCanonicalPath(item.href)} className="inline-flex min-h-8 items-center px-1 hover:text-primary transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:min-h-0 md:px-0">
                         {item.label}
                       </Link>
                     )}

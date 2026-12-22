@@ -113,6 +113,7 @@ export default function Home({ active = true }: { active?: boolean }) {
   const [isManualDialogOpen, setIsManualDialogOpen] = useState(false);
   const [isCountingManual, setIsCountingManual] = useState(false);
   const [entryTab, setEntryTab] = useState("url");
+  const manualTabRef = useRef<HTMLButtonElement>(null);
   const [manualViewport, setManualViewport] = useState<CSSProperties>();
   const hasUnsubmittedManualEntry = manualTitle.length > 0 || manualContent.length > 0;
   const manualCountRequest = useRef(0);
@@ -132,6 +133,7 @@ export default function Home({ active = true }: { active?: boolean }) {
   const activeOperation = useRef<ImportOperation | null>(null);
   const [importStatus, setImportStatus] = useState("");
   const [ao3Manifest, setAo3Manifest] = useState<WorkManifest | null>(null);
+  const [ao3DetectionError, setAo3DetectionError] = useState<{ url: string; message: string } | null>(null);
   const [resumableImport, setResumableImport] = useState<PersistedWorkImport | null>(null);
   const pendingWork = useRef<PersistedWorkImport | null>(null);
   const [sequence, setSequence] = useState<PersistedSequence | null>(null);
@@ -242,6 +244,7 @@ export default function Home({ active = true }: { active?: boolean }) {
     } else {
       const handed = consumeConverterHandoff();
       if (handed) {
+        setAo3DetectionError(null);
         setUrlInput(handed);
         setEntryTab("url");
         setIsManualDialogOpen(false);
@@ -286,6 +289,7 @@ export default function Home({ active = true }: { active?: boolean }) {
     const run = { kind, url, controller: new AbortController() };
     activeOperation.current = run;
     setOperation(run);
+    setAo3DetectionError(null);
     setImportStatus(message);
     return run;
   }
@@ -317,6 +321,7 @@ export default function Home({ active = true }: { active?: boolean }) {
   function changeUrl(value: string) {
     if (activeOperation.current?.kind === "detection") stopOperation(false);
     setAo3Manifest(null);
+    setAo3DetectionError(null);
     setUrlInput(value);
   }
 
@@ -430,7 +435,9 @@ export default function Home({ active = true }: { active?: boolean }) {
       setAo3Manifest(manifest);
       toast({ title: "AO3 Work Detected", description: `${manifest.chapters.length} chapters detected.` });
     } catch (error) {
-      if (isActive(run)) toast({ title: "AO3 Detection Failed", description: getErrorMessage(error), variant: "destructive" });
+      if (isActive(run)) {
+        setAo3DetectionError({ url: run.url, message: getErrorMessage(error) });
+      }
     } finally {
       finishOperation(run);
     }
@@ -740,7 +747,7 @@ export default function Home({ active = true }: { active?: boolean }) {
                 <Tabs value={entryTab} onValueChange={setEntryTab} className="w-full">
                   <TabsList className="grid w-full grid-cols-2 mb-4">
                     <TabsTrigger value="url">URL Fetcher</TabsTrigger>
-                    <TabsTrigger value="manual">Manual</TabsTrigger>
+                    <TabsTrigger value="manual" ref={manualTabRef}>Manual</TabsTrigger>
                   </TabsList>
 
                   <TabsContent value="url" className="space-y-4">
@@ -796,6 +803,18 @@ export default function Home({ active = true }: { active?: boolean }) {
                           <p className="text-xs font-medium text-foreground">
                             AO3 whole-work import is available for this URL. Preview the work, then import all chapters in order.
                           </p>
+                          {ao3DetectionError?.url === trimmedUrlInput && (
+                            <div className="space-y-2 rounded-md border border-destructive/60 bg-card p-3">
+                              <p role="alert" className="text-sm text-destructive break-words">
+                                <strong>Could not detect AO3 chapters.</strong> {ao3DetectionError.message}
+                              </p>
+                              <p className="text-xs text-muted-foreground">You can try detection again when available, or enter chapters you have permission to use manually.</p>
+                              <Button type="button" variant="outline" className="min-h-11 w-full" onClick={() => {
+                                setEntryTab("manual");
+                                manualTabRef.current?.focus();
+                              }}>Use Manual Entry</Button>
+                            </div>
+                          )}
                           {!ao3Manifest ? (
                             <Button
                               type="button"

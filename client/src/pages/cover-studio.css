@@ -290,3 +290,9 @@
   .studio-gallery { grid-template-columns: minmax(0, 1fr); }
   .studio-template { padding: .7rem; }
 }
+
+@media (max-width: 1023px), (pointer: coarse) {
+  .studio-field input, .studio-field textarea, .studio-field select {
+    font-size: max(16px, 1rem);
+  }
+}
