@@ -47,6 +47,7 @@ import { binderExportFilename } from "@/lib/exporters/filename";
 import { getAo3ChapterId, insertAo3Chapter, skippedAo3Chapters } from "@/lib/importer/ao3Queue";
 import { hasDuplicateChapterSource } from "@/lib/chapterIdentity";
 import { isAo3WorkUrl } from "@/lib/sources/ao3";
+import { ProxyFetchError } from "@/lib/fetch/proxyContract";
 import { getAutomatedFetchRestriction } from "@shared/automated-source-policy";
 import type { ChapterRef, WorkManifest } from "@/lib/sources/types";
 
@@ -66,6 +67,13 @@ function savedRetryNotice(deadline: string): string {
   return Number.isFinite(time.getTime())
     ? "Resume at or after " + new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(time) + "."
     : "The source asked for a wait that cannot be displayed. Try resuming later.";
+}
+
+function detectionRetryNotice(deadline: string): string {
+  const time = new Date(Number(deadline));
+  return Number.isFinite(time.getTime())
+    ? "Retry detection at or after " + new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" }).format(time) + " (local time)."
+    : "The source asked for a wait that cannot be displayed. Try detecting again later.";
 }
 
 function getErrorMessage(error: unknown): string {
@@ -113,6 +121,7 @@ export default function Home({ active = true }: { active?: boolean }) {
   const [isManualDialogOpen, setIsManualDialogOpen] = useState(false);
   const [isCountingManual, setIsCountingManual] = useState(false);
   const [entryTab, setEntryTab] = useState("url");
+  const manualTabRef = useRef<HTMLButtonElement>(null);
   const [manualViewport, setManualViewport] = useState<CSSProperties>();
   const hasUnsubmittedManualEntry = manualTitle.length > 0 || manualContent.length > 0;
   const manualCountRequest = useRef(0);
@@ -132,6 +141,7 @@ export default function Home({ active = true }: { active?: boolean }) {
   const activeOperation = useRef<ImportOperation | null>(null);
   const [importStatus, setImportStatus] = useState("");
   const [ao3Manifest, setAo3Manifest] = useState<WorkManifest | null>(null);
+  const [ao3DetectionError, setAo3DetectionError] = useState<{ url: string; message: string; retryAfterAt?: string } | null>(null);
   const [resumableImport, setResumableImport] = useState<PersistedWorkImport | null>(null);
   const pendingWork = useRef<PersistedWorkImport | null>(null);
   const [sequence, setSequence] = useState<PersistedSequence | null>(null);
@@ -242,7 +252,7 @@ export default function Home({ active = true }: { active?: boolean }) {
     } else {
       const handed = consumeConverterHandoff();
       if (handed) {
-        setUrlInput(handed);
+        changeUrl(handed);
         setEntryTab("url");
         setIsManualDialogOpen(false);
       }
@@ -286,6 +296,7 @@ export default function Home({ active = true }: { active?: boolean }) {
     const run = { kind, url, controller: new AbortController() };
     activeOperation.current = run;
     setOperation(run);
+    setAo3DetectionError(null);
     setImportStatus(message);
     return run;
   }
@@ -317,6 +328,7 @@ export default function Home({ active = true }: { active?: boolean }) {
   function changeUrl(value: string) {
     if (activeOperation.current?.kind === "detection") stopOperation(false);
     setAo3Manifest(null);
+    setAo3DetectionError(null);
     setUrlInput(value);
   }
 
@@ -430,7 +442,13 @@ export default function Home({ active = true }: { active?: boolean }) {
       setAo3Manifest(manifest);
       toast({ title: "AO3 Work Detected", description: `${manifest.chapters.length} chapters detected.` });
     } catch (error) {
-      if (isActive(run)) toast({ title: "AO3 Detection Failed", description: getErrorMessage(error), variant: "destructive" });
+      if (isActive(run)) {
+        setAo3DetectionError({
+          url: run.url,
+          message: getErrorMessage(error),
+          ...(error instanceof ProxyFetchError && error.retryAfterAt ? { retryAfterAt: error.retryAfterAt } : {}),
+        });
+      }
     } finally {
       finishOperation(run);
     }
@@ -656,9 +674,9 @@ export default function Home({ active = true }: { active?: boolean }) {
       <SiteHeader />
 
       {/* Main Content */}
-      <main className="flex-1 container mx-auto px-4 py-8">
-        <section className="mb-6 text-center w-full mx-auto max-w-3xl space-y-3" aria-labelledby="home-heading">
-          <h1 id="home-heading" className="text-3xl md:text-4xl font-bold tracking-tight font-serif text-foreground">
+      <main className="flex-1 container mx-auto px-4 py-4 md:py-8">
+        <section className="mb-4 md:mb-6 text-center w-full mx-auto max-w-3xl space-y-2 md:space-y-3" aria-labelledby="home-heading">
+          <h1 id="home-heading" className="text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight font-serif text-foreground">
             Convert Fanfiction & Web Fiction to EPUB
           </h1>
           <p className="text-base text-foreground/90">
@@ -740,7 +758,7 @@ export default function Home({ active = true }: { active?: boolean }) {
                 <Tabs value={entryTab} onValueChange={setEntryTab} className="w-full">
                   <TabsList className="grid w-full grid-cols-2 mb-4">
                     <TabsTrigger value="url">URL Fetcher</TabsTrigger>
-                    <TabsTrigger value="manual">Manual</TabsTrigger>
+                    <TabsTrigger value="manual" ref={manualTabRef}>Manual</TabsTrigger>
                   </TabsList>
 
                   <TabsContent value="url" className="space-y-4">
@@ -796,6 +814,23 @@ export default function Home({ active = true }: { active?: boolean }) {
                           <p className="text-xs font-medium text-foreground">
                             AO3 whole-work import is available for this URL. Preview the work, then import all chapters in order.
                           </p>
+                          {ao3DetectionError?.url === trimmedUrlInput && (
+                            <div className="space-y-2 rounded-md border border-destructive/60 bg-card p-3">
+                              <p role="alert" className="text-sm text-destructive break-words">
+                                <strong>Could not detect AO3 chapters.</strong> {ao3DetectionError.message}
+                              </p>
+                              {ao3DetectionError.retryAfterAt && (
+                                <p className="text-sm text-muted-foreground" data-testid="ao3-detection-retry-notice">
+                                  {detectionRetryNotice(ao3DetectionError.retryAfterAt)}
+                                </p>
+                              )}
+                              <p className="text-xs text-muted-foreground">You can try detection again when available, or enter chapters you have permission to use manually.</p>
+                              <Button type="button" variant="outline" className="min-h-11 w-full" onClick={() => {
+                                setEntryTab("manual");
+                                manualTabRef.current?.focus();
+                              }}>Use Manual Entry</Button>
+                            </div>
+                          )}
                           {!ao3Manifest ? (
                             <Button
                               type="button"

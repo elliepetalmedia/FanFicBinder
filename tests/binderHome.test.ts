@@ -481,6 +481,18 @@ test("binder fences late fetches, resumes an ordered draft, and reports exact lo
   await click("Detect AO3 Chapters");
   await until(() => !document.body.textContent!.includes("Detecting AO3 chapters"), "A restored host deadline does not leave detection waiting");
   assert.equal(requests.length, beforeEarlyResume);
+  const detectionAlert = () => Array.from(document.querySelectorAll("[role=alert]")).find((node) => node.textContent?.includes("Could not detect AO3 chapters."));
+  assert.ok(detectionAlert(), "Rate-limit detection failure remains available inline");
+  const detectionRetryNotice = () => document.querySelector("[data-testid=ao3-detection-retry-notice]");
+  assert.match(detectionRetryNotice()?.textContent ?? "", /Retry detection at or after .+\(local time\)/);
+  await click("Use Manual Entry");
+  assert.equal(document.activeElement?.textContent, "Manual");
+  await click("URL Fetcher", "[role=tab]");
+  assert.ok(detectionAlert(), "Returning to URL Fetcher retains the failure for the same URL");
+  await field("url-input", work);
+  assert.equal(detectionAlert(), undefined, "Changing the URL clears an obsolete detection failure");
+  assert.equal(detectionRetryNotice(), null, "Changing the URL clears the stale deadline notice");
+  await field("url-input", work + "/chapters/333");
   now = Number(retryAt) + 20_000;
   await click("Detect AO3 Chapters");
   await reply(await request(beforeEarlyResume, work), indexHtml, 200, work + "/chapters/111");

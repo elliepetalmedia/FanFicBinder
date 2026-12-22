@@ -1637,7 +1637,12 @@ function testToolsFoundation() {
   }
   assert.match(html, /Reading Tools/);
   assert.match(html, /Bookbinding Calculators/);
-  assert.doesNotMatch(html, /coming soon|disabled|Cover and Design Tools|Bookbinding Tools|Library and Organization Tools/i);
+  // Check the tools themselves, not shared header/footer/disclosure button CSS.
+  const toolsContent = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1];
+  assert.ok(toolsContent, "Prerendered tools content must exist");
+  const toolCopy = toolsContent.replace(/<[^>]+>/g, " ");
+  assert.doesNotMatch(toolCopy, /coming soon|disabled|Cover and Design Tools|Bookbinding Tools|Library and Organization Tools/i);
+  assert.doesNotMatch(toolsContent, /<(?:a|button)\b[^>]*\s(?:aria-disabled\s*=\s*["']true["']|disabled(?:\s|=|\/?>))/i, "Tool actions must not be disabled");
   assert.match(html, /Choose the right reading format/);
   assert.match(html, /href="\/guides\/"/);
   assert.match(html, /href="\/privacy\/"/);

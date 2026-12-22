@@ -12,7 +12,7 @@
       main { box-sizing: border-box; max-width: 42rem; margin: 12vh auto; padding: 2rem; }
       p { line-height: 1.6; }
       nav { display: grid; gap: 0.75rem; margin-top: 2rem; }
-      a { color: #6752a3; }
+      a { color: #6752a3; display: flex; align-items: center; min-height: 44px; width: fit-content; }
       @media (prefers-color-scheme: dark) {
         body { background: #201e24; color: #f4f0f7; }
         a { color: #cbbafa; }
@@ -26,6 +26,8 @@
       <p>The link may be old, mistyped, or moved. These pages can get you back to the useful parts of FanFicBinder.</p>
       <nav aria-label="Helpful pages">
         <a href="/">Open the binder</a>
+        <a href="/tools/">Browse the tools</a>
+        <a href="/guides/ao3-to-epub/">AO3 to EPUB guide</a>
         <a href="/faq/">Read the FAQ</a>
         <a href="/guides/web-fiction-to-epub/">Web fiction to EPUB</a>
         <a href="/guides/reader-mode-html/">Reader Mode HTML</a>
