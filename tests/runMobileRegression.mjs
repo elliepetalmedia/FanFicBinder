@@ -164,6 +164,7 @@ try {
     assert.equal(await zip.file("mimetype").async("string"),"application/epub+zip");
     assert.match(await zip.file("OEBPS/chapter_1.xhtml").async("string"),/Local synthetic content only/);
     console.log("PASS disclosure first paint, persistent errors, guide handoff and download");
+    await page.getByText("Binder saved on this device",{exact:true}).waitFor();
     const notFound = await page.goto(origin+"/not-a-real-mobile-regression-route/");
     assert.equal(notFound.status(),404);
     for(const name of ["Browse the tools","AO3 to EPUB guide"]) {
