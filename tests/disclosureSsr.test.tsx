@@ -17,7 +17,7 @@ test("prerenders the visible provider disclosure inside SSR routing context with
         React.createElement(AppProviders, { children: React.createElement("main", null, "Synthetic route") })));
       assert.match(markup, /<aside[^>]+aria-label="Privacy disclosure"/);
       assert.match(markup, /href="\/privacy\/"/);
-      assert.match(markup, /Got it/);
+      assert.match(markup, /<button\b[^>]*\sdisabled=""[^>]*>Got it<\/button>/, "Prerender must not offer an enabled dismiss action");
     }
     const prerender = readFileSync(new URL("../client/src/PrerenderApp.tsx", import.meta.url), "utf8");
     assert.match(prerender, /<WouterRouter ssrPath=\{path\}>[\s\S]*<AppProviders>[\s\S]*<\/AppProviders>\s*<\/WouterRouter>/);

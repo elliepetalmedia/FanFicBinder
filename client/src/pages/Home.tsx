@@ -47,6 +47,7 @@ import { binderExportFilename } from "@/lib/exporters/filename";
 import { getAo3ChapterId, insertAo3Chapter, skippedAo3Chapters } from "@/lib/importer/ao3Queue";
 import { hasDuplicateChapterSource } from "@/lib/chapterIdentity";
 import { isAo3WorkUrl } from "@/lib/sources/ao3";
+import { ProxyFetchError } from "@/lib/fetch/proxyContract";
 import { getAutomatedFetchRestriction } from "@shared/automated-source-policy";
 import type { ChapterRef, WorkManifest } from "@/lib/sources/types";
 
@@ -66,6 +67,13 @@ function savedRetryNotice(deadline: string): string {
   return Number.isFinite(time.getTime())
     ? "Resume at or after " + new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(time) + "."
     : "The source asked for a wait that cannot be displayed. Try resuming later.";
+}
+
+function detectionRetryNotice(deadline: string): string {
+  const time = new Date(Number(deadline));
+  return Number.isFinite(time.getTime())
+    ? "Retry detection at or after " + new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" }).format(time) + " (local time)."
+    : "The source asked for a wait that cannot be displayed. Try detecting again later.";
 }
 
 function getErrorMessage(error: unknown): string {
@@ -133,7 +141,7 @@ export default function Home({ active = true }: { active?: boolean }) {
   const activeOperation = useRef<ImportOperation | null>(null);
   const [importStatus, setImportStatus] = useState("");
   const [ao3Manifest, setAo3Manifest] = useState<WorkManifest | null>(null);
-  const [ao3DetectionError, setAo3DetectionError] = useState<{ url: string; message: string } | null>(null);
+  const [ao3DetectionError, setAo3DetectionError] = useState<{ url: string; message: string; retryAfterAt?: string } | null>(null);
   const [resumableImport, setResumableImport] = useState<PersistedWorkImport | null>(null);
   const pendingWork = useRef<PersistedWorkImport | null>(null);
   const [sequence, setSequence] = useState<PersistedSequence | null>(null);
@@ -435,7 +443,11 @@ export default function Home({ active = true }: { active?: boolean }) {
       toast({ title: "AO3 Work Detected", description: `${manifest.chapters.length} chapters detected.` });
     } catch (error) {
       if (isActive(run)) {
-        setAo3DetectionError({ url: run.url, message: getErrorMessage(error) });
+        setAo3DetectionError({
+          url: run.url,
+          message: getErrorMessage(error),
+          ...(error instanceof ProxyFetchError && error.retryAfterAt ? { retryAfterAt: error.retryAfterAt } : {}),
+        });
       }
     } finally {
       finishOperation(run);
@@ -807,6 +819,11 @@ export default function Home({ active = true }: { active?: boolean }) {
                               <p role="alert" className="text-sm text-destructive break-words">
                                 <strong>Could not detect AO3 chapters.</strong> {ao3DetectionError.message}
                               </p>
+                              {ao3DetectionError.retryAfterAt && (
+                                <p className="text-sm text-muted-foreground" data-testid="ao3-detection-retry-notice">
+                                  {detectionRetryNotice(ao3DetectionError.retryAfterAt)}
+                                </p>
+                              )}
                               <p className="text-xs text-muted-foreground">You can try detection again when available, or enter chapters you have permission to use manually.</p>
                               <Button type="button" variant="outline" className="min-h-11 w-full" onClick={() => {
                                 setEntryTab("manual");

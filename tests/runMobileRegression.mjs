@@ -62,7 +62,13 @@ async function hydrated(page) {
   const expected = new URL(page.url()).pathname.replace(/\/+$/, "") || "/";
   await page.waitForFunction(path => document.documentElement.dataset.fanficbinderRouteReady === path, expected);
 }
-const rateLimitFixture = () => ({status:429, contentType:"application/json", headers:{"retry-after":"60"}, body:JSON.stringify({error:"Synthetic source rate limit", kind:"upstream_rate_limit"})});
+const rateLimitedWork = "https://archiveofourown.org/works/42";
+const rateLimitRequests = [];
+const rateLimitFixture = source => {
+  rateLimitRequests.push(source);
+  assert.equal(source, rateLimitedWork, "Rate-limit fixture must receive the requested work URL");
+  return {status:429, contentType:"application/json", headers:{"retry-after":"300"}, body:JSON.stringify({error:"Synthetic source rate limit", kind:"upstream_rate_limit"})};
+};
 try {
   const executablePath = process.env.FANFICBINDER_MOBILE_BROWSER;
   browser = await playwright[engine].launch({
@@ -86,8 +92,8 @@ try {
           width:document.documentElement.scrollWidth, viewport:innerWidth,
           header:getComputedStyle(document.querySelector("header")).position,
           banner:getComputedStyle(document.querySelector("aside[aria-label='Privacy disclosure']")).position,
-          targets:[...document.querySelectorAll("nav[aria-label='Main navigation'] a, nav[aria-label='Footer navigation'] a, a[aria-label='Support me on Ko-fi'], .public-back-link, aside[aria-label='Privacy disclosure'] button")].map(node=>({text:node.textContent.trim(),height:node.getBoundingClientRect().height})),
-          crumbs:[...document.querySelectorAll("nav[aria-label='Breadcrumb'] a")].map(node=>({text:node.textContent.trim(),height:node.getBoundingClientRect().height})),
+          targets:[...document.querySelectorAll("nav[aria-label='Main navigation'] a, nav[aria-label='Footer navigation'] a, a[aria-label='Support me on Ko-fi'], .public-back-link, aside[aria-label='Privacy disclosure'] button")].map(node=>({text:node.textContent.trim(),height:node.getBoundingClientRect().height,width:node.getBoundingClientRect().width})),
+          crumbs:[...document.querySelectorAll("nav[aria-label='Breadcrumb'] a")].map(node=>({text:node.textContent.trim(),height:node.getBoundingClientRect().height,width:node.getBoundingClientRect().width})),
           fields:[...document.querySelectorAll("input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=hidden]),textarea,select,[role=combobox]")].filter(node=>node.getBoundingClientRect().width>1 && node.getBoundingClientRect().height>1 && getComputedStyle(node).visibility!=="hidden").map(node=>({id:node.id,size:parseFloat(getComputedStyle(node).fontSize)})),
         }));
         assert.ok(geometry.width <= viewport.width + 1, path + " horizontal overflow " + JSON.stringify(geometry));
@@ -95,8 +101,8 @@ try {
         assert.notEqual(geometry.banner,"fixed", path + " disclosure must not cover controls");
         assert.notEqual(geometry.banner,"sticky", path + " disclosure must be in flow");
         assert.ok(geometry.targets.length > 0);
-        for (const target of geometry.targets) assert.ok(target.height >= 43.5, path + " small touch target: " + JSON.stringify(target));
-        for (const crumb of geometry.crumbs) assert.ok(crumb.height >= 31.5, path + " small breadcrumb: " + JSON.stringify(crumb));
+        for (const target of geometry.targets) assert.ok(target.height >= 43.5 && target.width >= 43.5, path + " small touch target: " + JSON.stringify(target));
+        for (const crumb of geometry.crumbs) assert.ok(crumb.height >= 31.5 && crumb.width >= 31.5, path + " small breadcrumb: " + JSON.stringify(crumb));
         for (const field of geometry.fields) assert.ok(field.size >= 16, path + " small input: " + JSON.stringify(field));
       }
       assert.deepEqual(errors, [], "No runtime/hydration errors at " + viewport.width);
@@ -117,6 +123,13 @@ try {
       (await page.locator("header").boundingBox()).y +
       await page.evaluate(() => window.scrollY);
     await disclosure.waitFor();
+    const dismissButton = disclosure.getByRole("button",{name:"Got it"});
+    assert.equal(await dismissButton.isDisabled(),true,"First-paint dismissal is disabled until hydration");
+    const earlyButton = await dismissButton.boundingBox();
+    assert.ok(earlyButton,"Prerendered dismissal occupies its usual space");
+    await page.touchscreen.tap(earlyButton.x+earlyButton.width/2,earlyButton.y+earlyButton.height/2);
+    assert.equal(await page.evaluate(()=>localStorage.getItem("fanficbinder-disclosure-dismissed")),null,"Disabled early tap must not silently store a dismissal");
+    assert.equal(await disclosure.isVisible(),true);
     const firstHeaderTop = await headerDocumentTop();
     await page.evaluate(()=>localStorage.setItem("fanficbinder-disclosure-dismissed","true"));
     await page.reload();
@@ -127,26 +140,36 @@ try {
     await page.reload();
     await hydrated(page);
     assert.ok(Math.abs((await headerDocumentTop())-firstHeaderTop) <= 2, "First-visit disclosure must not shift header during hydration");
-    await disclosure.getByRole("button",{name:"Got it"}).tap();
+    await dismissButton.tap(); // waits for hydration to enable the same control
     await disclosure.waitFor({state:"hidden"});
     await page.reload();
     await hydrated(page);
     await disclosure.waitFor({state:"hidden"});
     assert.ok(Math.abs((await headerDocumentTop())-returningHeaderTop) <= 2, "Remembered disclosure must not shift header during hydration");
-    await page.locator("#guide-url-entry").fill("https://archiveofourown.org/works/42");
+    await page.locator("#guide-url-entry").fill(rateLimitedWork);
     await page.getByRole("button",{name:"Continue in the Binder"}).tap();
     await page.waitForURL(origin + "/");
     await hydrated(page);
-    await page.waitForFunction(() => document.querySelector("#url-input")?.value === "https://archiveofourown.org/works/42");
+    await page.waitForFunction(url => document.querySelector("#url-input")?.value === url, rateLimitedWork);
     await page.getByRole("button",{name:"Detect AO3 Chapters"}).tap();
     const error = page.getByRole("alert").filter({hasText:"Could not detect AO3 chapters."});
     await error.waitFor();
+    assert.match(await error.innerText(), /Synthetic source rate limit/);
+    assert.deepEqual(rateLimitRequests,[rateLimitedWork],"The intended HTTP 429 fixture must be hit exactly once");
+    const retryNotice = page.getByTestId("ao3-detection-retry-notice");
+    await retryNotice.waitFor();
+    assert.match(await retryNotice.innerText(), /Retry detection at or after .+\(local time\)/);
+    await page.getByRole("button",{name:"Detect AO3 Chapters"}).tap();
+    await error.filter({hasText:"The source asked the importer to wait."}).waitFor();
+    assert.deepEqual(rateLimitRequests,[rateLimitedWork],"Early retry must respect the existing proxy deadline");
+    await retryNotice.waitFor();
     await page.getByRole("button",{name:"Use Manual Entry"}).tap();
     await page.getByRole("button",{name:"Add Custom Chapter"}).waitFor();
     await page.getByRole("tab",{name:"URL Fetcher"}).tap();
     await error.waitFor();
     await page.locator("#url-input").fill("https://archiveofourown.org/works/43");
     await error.waitFor({state:"hidden"});
+    await retryNotice.waitFor({state:"hidden"});
     await page.getByRole("tab",{name:"Manual",exact:true}).tap();
     await page.getByRole("button",{name:"Add Custom Chapter"}).tap();
     await page.locator("#chapter-title").fill("Synthetic mobile chapter");
@@ -172,7 +195,8 @@ try {
     assert.equal(notFound.status(),404);
     for(const name of ["Browse the tools","AO3 to EPUB guide"]) {
       const link=page.getByRole("link",{name});
-      assert.ok((await link.boundingBox()).height>=43.5);
+      const box = await link.boundingBox();
+      assert.ok(box && box.height>=43.5 && box.width>=43.5);
       const href=await link.getAttribute("href");
       assert.equal((await context.request.get(origin+href)).status(),200);
     }

@@ -6,6 +6,7 @@ const DISCLOSURE_KEY = "fanficbinder-disclosure-dismissed";
 
 export function DisclosureBanner() {
   const [isVisible, setIsVisible] = useState(true);
+  const [canDismiss, setCanDismiss] = useState(false);
 
   useEffect(() => {
     try {
@@ -15,10 +16,14 @@ export function DisclosureBanner() {
     } catch {
       document.documentElement.classList.remove("privacy-disclosure-dismissed");
       setIsVisible(true);
+    } finally {
+      // The prerendered control is visible, but cannot accept a tap until React is ready.
+      setCanDismiss(true);
     }
   }, []);
 
   const dismiss = () => {
+    if (!canDismiss) return;
     try {
       localStorage.setItem(DISCLOSURE_KEY, "true");
     } catch {
@@ -40,7 +45,7 @@ export function DisclosureBanner() {
           </Link>
           .
         </p>
-        <Button type="button" size="sm" onClick={dismiss} className="min-h-11 shrink-0">
+        <Button type="button" size="sm" onClick={dismiss} disabled={!canDismiss} className="min-h-11 shrink-0">
           Got it
         </Button>
       </div>

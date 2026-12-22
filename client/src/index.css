@@ -125,8 +125,21 @@ html.privacy-disclosure-dismissed .privacy-disclosure { display: none; }
 /* Touch-first tablets may have desktop-width viewports too. */
 @media (pointer: coarse) {
   .public-page-header, .site-header { position: static; }
+}
+
+/* A comfortable hit area needs both dimensions, including narrow link labels. */
+@media (max-width: 1023px), (pointer: coarse) {
   nav[aria-label="Main navigation"] a,
   nav[aria-label="Footer navigation"] a,
-  a[aria-label="Support me on Ko-fi"], .public-back-link { min-height: 44px; }
-  nav[aria-label="Breadcrumb"] a { min-height: 32px; }
+  a[aria-label="Support me on Ko-fi"], .public-back-link,
+  aside[aria-label="Privacy disclosure"] button {
+    min-height: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+  nav[aria-label="Breadcrumb"] a {
+    min-height: 32px;
+    min-width: 32px;
+    justify-content: center;
+  }
 }
