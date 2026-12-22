@@ -113,23 +113,26 @@ try {
     await page.route(appScripts, blockApp);
     await page.goto(origin + "/guides/ao3-to-epub/");
     const disclosure = page.getByRole("complementary", {name:"Privacy disclosure"});
+    const headerDocumentTop = async () =>
+      (await page.locator("header").boundingBox()).y +
+      await page.evaluate(() => window.scrollY);
     await disclosure.waitFor();
-    const firstHeaderTop = (await page.locator("header").boundingBox()).y;
+    const firstHeaderTop = await headerDocumentTop();
     await page.evaluate(()=>localStorage.setItem("fanficbinder-disclosure-dismissed","true"));
     await page.reload();
     await disclosure.waitFor({state:"hidden"});
-    const returningHeaderTop = (await page.locator("header").boundingBox()).y;
+    const returningHeaderTop = await headerDocumentTop();
     await page.unroute(appScripts, blockApp);
     await page.evaluate(()=>localStorage.removeItem("fanficbinder-disclosure-dismissed"));
     await page.reload();
     await hydrated(page);
-    assert.ok(Math.abs((await page.locator("header").boundingBox()).y-firstHeaderTop) <= 2, "First-visit disclosure must not shift header during hydration");
+    assert.ok(Math.abs((await headerDocumentTop())-firstHeaderTop) <= 2, "First-visit disclosure must not shift header during hydration");
     await disclosure.getByRole("button",{name:"Got it"}).tap();
     await disclosure.waitFor({state:"hidden"});
     await page.reload();
     await hydrated(page);
     await disclosure.waitFor({state:"hidden"});
-    assert.ok(Math.abs((await page.locator("header").boundingBox()).y-returningHeaderTop) <= 2, "Remembered disclosure must not shift header during hydration");
+    assert.ok(Math.abs((await headerDocumentTop())-returningHeaderTop) <= 2, "Remembered disclosure must not shift header during hydration");
     await page.locator("#guide-url-entry").fill("https://archiveofourown.org/works/42");
     await page.getByRole("button",{name:"Continue in the Binder"}).tap();
     await page.waitForURL(origin + "/");
