@@ -45,16 +45,24 @@ const origin = "http://127.0.0.1:" + server.address().port;
 let browser;
 const profiles = [{width:320,height:568}, {width:344,height:800}, {width:390,height:844}, {width:412,height:915}, {width:673,height:900}, {width:780,height:360}, {width:820,height:1180}, {width:1180,height:820}];
 const routes = paths;
-async function contextFor(viewport, options = {}) {
-  const context = await browser.newContext({ viewport, hasTouch:true, isMobile:true, reducedMotion: "reduce", ...options });
+async function contextFor(viewport, fixture, options = {}) {
+  const context = await browser.newContext({ viewport, hasTouch:true, isMobile:true, serviceWorkers:"block", reducedMotion: "reduce", ...options });
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
-    if (url.pathname === "/api/proxy") return route.fulfill({status: 429, contentType:"application/json", headers:{"retry-after":"60"}, body:JSON.stringify({error:"Synthetic source rate limit",kind:"upstream_rate_limit"})});
+    if (url.pathname === "/api/proxy") {
+      assert.ok(fixture, "Proxy requests must have an explicit local fixture");
+      return route.fulfill(fixture(url.searchParams.get("url")));
+    }
     return route.continue();
   });
   return context;
 }
+async function hydrated(page) {
+  const expected = new URL(page.url()).pathname.replace(/\/+$/, "") || "/";
+  await page.waitForFunction(path => document.documentElement.dataset.fanficbinderRouteReady === path, expected);
+}
+const rateLimitFixture = () => ({status:429, contentType:"application/json", headers:{"retry-after":"60"}, body:JSON.stringify({error:"Synthetic source rate limit", kind:"upstream_rate_limit"})});
 try {
   const executablePath = process.env.FANFICBINDER_MOBILE_BROWSER;
   browser = await playwright[engine].launch({
@@ -71,21 +79,24 @@ try {
       for (const path of routes) {
         const response = await page.goto(origin+path);
         assert.equal(response.status(), 200, path);
+        await hydrated(page);
         await page.locator("h1").waitFor();
         await page.getByRole("complementary", {name:"Privacy disclosure"}).waitFor();
         const geometry = await page.evaluate(() => ({
           width:document.documentElement.scrollWidth, viewport:innerWidth,
           header:getComputedStyle(document.querySelector("header")).position,
           banner:getComputedStyle(document.querySelector("aside[aria-label='Privacy disclosure']")).position,
-          targets:[...document.querySelectorAll("nav[aria-label='Main navigation'] a, nav[aria-label='Footer navigation'] a, a[aria-label='Support me on Ko-fi']")].map(node=>({text:node.textContent.trim(),height:node.getBoundingClientRect().height})),
+          targets:[...document.querySelectorAll("nav[aria-label='Main navigation'] a, nav[aria-label='Footer navigation'] a, a[aria-label='Support me on Ko-fi'], .public-back-link, aside[aria-label='Privacy disclosure'] button")].map(node=>({text:node.textContent.trim(),height:node.getBoundingClientRect().height})),
+          crumbs:[...document.querySelectorAll("nav[aria-label='Breadcrumb'] a")].map(node=>({text:node.textContent.trim(),height:node.getBoundingClientRect().height})),
           fields:[...document.querySelectorAll("input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]):not([type=hidden]),textarea,select,[role=combobox]")].filter(node=>node.getBoundingClientRect().width>1 && node.getBoundingClientRect().height>1 && getComputedStyle(node).visibility!=="hidden").map(node=>({id:node.id,size:parseFloat(getComputedStyle(node).fontSize)})),
         }));
         assert.ok(geometry.width <= viewport.width + 1, path + " horizontal overflow " + JSON.stringify(geometry));
-        assert.notEqual(geometry.header, "sticky", path + " oversized header must scroll");
+        assert.ok(["static","relative"].includes(geometry.header), path + " oversized header must scroll");
         assert.notEqual(geometry.banner,"fixed", path + " disclosure must not cover controls");
         assert.notEqual(geometry.banner,"sticky", path + " disclosure must be in flow");
         assert.ok(geometry.targets.length > 0);
         for (const target of geometry.targets) assert.ok(target.height >= 43.5, path + " small touch target: " + JSON.stringify(target));
+        for (const crumb of geometry.crumbs) assert.ok(crumb.height >= 31.5, path + " small breadcrumb: " + JSON.stringify(crumb));
         for (const field of geometry.fields) assert.ok(field.size >= 16, path + " small input: " + JSON.stringify(field));
       }
       assert.deepEqual(errors, [], "No runtime/hydration errors at " + viewport.width);
@@ -93,50 +104,58 @@ try {
     } finally { await context.close(); }
   }
 
-  const context = await contextFor(profiles[2]);
+  const context = await contextFor(profiles[2], rateLimitFixture);
   try {
     const page = await context.newPage();
     // Confirm the disclosure is present in prerendered HTML, and a saved preference hides it before hydration.
-    let blockApp = true;
-    await page.route("**/assets/*.js", route=>blockApp ? route.abort() : route.continue());
+    const appScripts = origin + "/assets/*.js";
+    const blockApp = route => route.abort();
+    await page.route(appScripts, blockApp);
     await page.goto(origin + "/guides/ao3-to-epub/");
     const disclosure = page.getByRole("complementary", {name:"Privacy disclosure"});
     await disclosure.waitFor();
+    const firstHeaderTop = (await page.locator("header").boundingBox()).y;
     await page.evaluate(()=>localStorage.setItem("fanficbinder-disclosure-dismissed","true"));
     await page.reload();
     await disclosure.waitFor({state:"hidden"});
-    blockApp=false;
+    const returningHeaderTop = (await page.locator("header").boundingBox()).y;
+    await page.unroute(appScripts, blockApp);
     await page.evaluate(()=>localStorage.removeItem("fanficbinder-disclosure-dismissed"));
     await page.reload();
-    await disclosure.getByRole("button",{name:"Got it"}).click();
+    await hydrated(page);
+    assert.ok(Math.abs((await page.locator("header").boundingBox()).y-firstHeaderTop) <= 2, "First-visit disclosure must not shift header during hydration");
+    await disclosure.getByRole("button",{name:"Got it"}).tap();
     await disclosure.waitFor({state:"hidden"});
     await page.reload();
+    await hydrated(page);
     await disclosure.waitFor({state:"hidden"});
+    assert.ok(Math.abs((await page.locator("header").boundingBox()).y-returningHeaderTop) <= 2, "Remembered disclosure must not shift header during hydration");
     await page.locator("#guide-url-entry").fill("https://archiveofourown.org/works/42");
-    await page.getByRole("button",{name:"Continue in the Binder"}).click();
-    await page.locator("#url-input").waitFor();
-    assert.equal(await page.locator("#url-input").inputValue(),"https://archiveofourown.org/works/42");
-    await page.getByRole("button",{name:"Detect AO3 Chapters"}).click();
+    await page.getByRole("button",{name:"Continue in the Binder"}).tap();
+    await page.waitForURL(origin + "/");
+    await hydrated(page);
+    await page.waitForFunction(() => document.querySelector("#url-input")?.value === "https://archiveofourown.org/works/42");
+    await page.getByRole("button",{name:"Detect AO3 Chapters"}).tap();
     const error = page.getByRole("alert").filter({hasText:"Could not detect AO3 chapters."});
     await error.waitFor();
-    await page.getByRole("button",{name:"Use Manual Entry"}).click();
+    await page.getByRole("button",{name:"Use Manual Entry"}).tap();
     await page.getByRole("button",{name:"Add Custom Chapter"}).waitFor();
-    await page.getByRole("tab",{name:"URL Fetcher"}).click();
+    await page.getByRole("tab",{name:"URL Fetcher"}).tap();
     await error.waitFor();
     await page.locator("#url-input").fill("https://archiveofourown.org/works/43");
     await error.waitFor({state:"hidden"});
-    await page.getByRole("tab",{name:"Manual",exact:true}).click();
-    await page.getByRole("button",{name:"Add Custom Chapter"}).click();
+    await page.getByRole("tab",{name:"Manual",exact:true}).tap();
+    await page.getByRole("button",{name:"Add Custom Chapter"}).tap();
     await page.locator("#chapter-title").fill("Synthetic mobile chapter");
     await page.getByRole("dialog").locator("textarea").fill("Local synthetic content only.");
-    await page.getByRole("button",{name:"Save Chapter"}).click();
+    await page.getByRole("button",{name:"Save Chapter"}).tap();
     await page.locator("#book-title").fill("Mobile regression");
     let downloads=0;
     page.on("download",()=>downloads++);
-    await page.getByRole("button",{name:"Prepare EPUB"}).click();
+    await page.getByRole("button",{name:"Prepare EPUB"}).tap();
     await page.getByRole("button",{name:"Download EPUB"}).waitFor();
     assert.equal(downloads,0,"Preparing must not trigger a download");
-    const [download] = await Promise.all([page.waitForEvent("download"),page.getByRole("button",{name:"Download EPUB"}).click()]);
+    const [download] = await Promise.all([page.waitForEvent("download"),page.getByRole("button",{name:"Download EPUB"}).tap()]);
     assert.equal(await download.failure(),null);
     assert.equal(download.suggestedFilename(),"Mobile regression.epub");
     const file=join(scratch,"mobile.epub");
@@ -155,6 +174,98 @@ try {
     }
     console.log("PASS useful 404 recovery");
   } finally{await context.close();}
+
+  // Successful fixtures are separate from the 429 context, so its real host pacer
+  // cannot delay or contaminate this test. No request goes to AO3.
+  const prefix = "https://archiveofourown.org/works/";
+  const workA = prefix+"51", workB = prefix+"52", workPaused = prefix+"53";
+  const requests=[];
+  const shell=(title, chapters, navigation="")=>`<main><div class="work">${navigation}<div id="work-skin"><div id="workskin"><div class="preface"><h2 class="title">${title}</h2><h3 class="byline"><a rel="author">Test author</a></h3></div><div id="chapters">${chapters}</div></div></div></div></main>`;
+  const fakeWorks = new Map([[workA,["Preview A",511,512]],[workB,["Preview B",521,522]],[workPaused,["Paused work",531,532]]]);
+  function successFixture(source) {
+    requests.push(source);
+    for (const [url,[title,first,second]] of fakeWorks) {
+      let body;
+      if (source===url) {
+        body=shell(title,'<div class="userstuff" role="article"><p>Preview prose.</p></div>',
+          `<ul class="work navigation actions"><li class="chapter"><ul id="chapter_index"><li><form><select id="selected_id"><option value="${first}" selected>1. ${title} one</option><option value="${second}">2. ${title} two</option></select></form></li></ul></li></ul>`);
+      } else if (source===url+"/chapters/"+first || source===url+"/chapters/"+second) {
+        const one=source.endsWith("/"+first);
+        if(url===workPaused && !one) return {status:404,contentType:"application/json",body:JSON.stringify({error:"Synthetic unavailable chapter",kind:"permanent"})};
+        const label=title+(one?" one":" two");
+        body=shell(title,`<div class="chapter" id="chapter-${one?1:2}"><div class="chapter preface"><h3 class="title"><a href="${source.replace("https://archiveofourown.org","")}">${label}</a></h3></div><div class="userstuff" role="article"><p>${label} synthetic body.</p></div></div>`);
+      } else continue;
+      return {status:200, contentType:"text/plain; charset=utf-8", headers:{"x-source-url":source,"x-source-kind":"html"}, body};
+    }
+    throw new Error("Unexpected local proxy fixture URL: "+source);
+  }
+  const success = await contextFor(profiles[2], successFixture);
+  try {
+    const page=await success.newPage();
+    await page.goto(origin);
+    await hydrated(page);
+    await page.getByText("Binder saved on this device").waitFor();
+    await page.locator("#url-input").fill(workPaused);
+    await page.getByRole("button",{name:"Detect AO3 Chapters"}).tap();
+    await page.getByRole("button",{name:"Import All 2 Chapters"}).tap();
+    const paused=page.getByRole("region",{name:"Interrupted AO3 import"});
+    await paused.getByRole("button",{name:"Resume AO3 Import"}).waitFor();
+    await page.locator("#url-input").fill(workA);
+    await page.getByRole("button",{name:"Detect AO3 Chapters"}).tap();
+    await page.getByText("Preview A",{exact:true}).waitFor();
+    // Real client-side route handoff; a hard navigation would hide the stale-preview regression.
+    await page.evaluate(()=>{window.__mobileTestSameDocument="same";});
+    await page.getByRole("navigation",{name:"Main navigation"}).getByRole("link",{name:"Guides",exact:true}).tap();
+    await page.waitForURL(origin+"/guides/");
+    await hydrated(page);
+    await page.locator('main a[href="/guides/ao3-to-epub/"]').first().tap();
+    await page.waitForURL(origin+"/guides/ao3-to-epub/");
+    await hydrated(page);
+    await page.locator("#guide-url-entry").fill(workB);
+    await page.getByRole("button",{name:"Continue in the Binder"}).tap();
+    await page.waitForURL(origin+"/");
+    await hydrated(page);
+    await page.waitForFunction(url=>document.querySelector("#url-input")?.value===url,workB);
+    assert.equal(await page.evaluate(()=>window.__mobileTestSameDocument),"same");
+    assert.equal(await page.getByText("Preview A",{exact:true}).count(),0);
+    await page.getByRole("button",{name:"Detect AO3 Chapters"}).waitFor();
+    await paused.getByRole("button",{name:"Resume AO3 Import"}).waitFor();
+    await page.getByRole("heading",{name:"Paused work one",exact:true}).waitFor();
+    await paused.getByRole("button",{name:"Discard Import Progress"}).tap();
+    await page.getByRole("button",{name:"Detect AO3 Chapters"}).tap();
+    await page.getByText("Preview B",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Import All 2 Chapters"}).tap();
+    await page.getByRole("heading",{name:"Preview B two",exact:true}).waitFor();
+    await page.getByText("Binder saved on this device").waitFor();
+    assert.deepEqual(requests.filter(url=>url.startsWith(workB)),[workB,workB+"/chapters/521",workB+"/chapters/522"]);
+    assert.deepEqual(requests.filter(url=>url.startsWith(workA)),[workA]);
+    await page.locator("#book-title").fill("Ordered mobile regression");
+    let downloads=0;
+    page.on("download",()=>downloads++);
+    await page.getByRole("button",{name:"Prepare EPUB"}).tap();
+    await page.getByRole("button",{name:"Download EPUB"}).waitFor();
+    assert.equal(downloads,0);
+    const [download]=await Promise.all([page.waitForEvent("download"),page.getByRole("button",{name:"Download EPUB"}).tap()]);
+    assert.equal(await download.failure(),null);
+    assert.equal(download.suggestedFilename(),"Ordered mobile regression.epub");
+    const file=join(scratch,"ordered-mobile.epub");
+    await download.saveAs(file);
+    const zip=await JSZip.loadAsync(await readFile(file));
+    const ordered=["Paused work one","Preview B one","Preview B two"];
+    for(const [i,label] of ordered.entries()) {
+      const chapter=zip.file("OEBPS/chapter_"+(i+1)+".xhtml");
+      assert.ok(chapter);
+      assert.ok((await chapter.async("string")).includes(label+" synthetic body."), "Wrong chapter content/order: "+label);
+    }
+    const opf=await zip.file("OEBPS/content.opf").async("string");
+    const parsedSpine=await page.evaluate(xml=>{
+      const doc=new DOMParser().parseFromString(xml,"application/xml");
+      const items=[...doc.getElementsByTagName("item")];
+      return [...doc.getElementsByTagName("itemref")].map(ref=>items.find(item=>item.getAttribute("id")===ref.getAttribute("idref"))?.getAttribute("href"));
+    },opf);
+    assert.deepEqual(parsedSpine,["chapter_1.xhtml","chapter_2.xhtml","chapter_3.xhtml"]);
+    console.log("PASS real touch handoff clears stale preview, preserves paused/queued content and ordered EPUB");
+  } finally { await success.close(); }
 } finally {
   try { await browser?.close(); } finally {
     try { await new Promise(resolve=>server.close(resolve)); } finally {

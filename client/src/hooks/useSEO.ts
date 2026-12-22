@@ -190,6 +190,13 @@ export function applySeoRoute(document: Document, route: SEOProps) {
 
 export function useSEO(route: SEOProps, active = true) {
   useEffect(() => {
-    if (active) applySeoRoute(document, route);
+    if (!active) return;
+    applySeoRoute(document, route);
+    // Signal that the current public-route component committed on the client.
+    const root = document.documentElement;
+    root.dataset.fanficbinderRouteReady = route.path;
+    return () => {
+      if (root.dataset.fanficbinderRouteReady === route.path) delete root.dataset.fanficbinderRouteReady;
+    };
   }, [route, active]);
 }

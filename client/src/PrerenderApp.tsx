@@ -32,9 +32,9 @@ import ReadablePageRequirementsGuide from "@/pages/guides/readable-page-requirem
 
 export function PrerenderApp({ path }: { path: string }) {
   return (
-    <AppProviders>
-      {/* Match App's boundary so React can hydrate the prerendered routes. */}
-      <WouterRouter ssrPath={path}>
+    <WouterRouter ssrPath={path}>
+      {/* Prerender every provider, including the visible disclosure, inside the SSR router. */}
+      <AppProviders>
         {path === "/" ? <Home /> : (
           <Suspense fallback={null}>
             <Switch>
@@ -72,7 +72,7 @@ export function PrerenderApp({ path }: { path: string }) {
             </Switch>
           </Suspense>
         )}
-      </WouterRouter>
-    </AppProviders>
+      </AppProviders>
+    </WouterRouter>
   );
 }

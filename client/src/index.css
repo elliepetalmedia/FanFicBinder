@@ -127,5 +127,6 @@ html.privacy-disclosure-dismissed .privacy-disclosure { display: none; }
   .public-page-header, .site-header { position: static; }
   nav[aria-label="Main navigation"] a,
   nav[aria-label="Footer navigation"] a,
-  a[aria-label="Support me on Ko-fi"] { min-height: 44px; }
+  a[aria-label="Support me on Ko-fi"], .public-back-link { min-height: 44px; }
+  nav[aria-label="Breadcrumb"] a { min-height: 32px; }
 }

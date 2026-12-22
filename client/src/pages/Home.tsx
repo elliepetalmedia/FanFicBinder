@@ -244,8 +244,7 @@ export default function Home({ active = true }: { active?: boolean }) {
     } else {
       const handed = consumeConverterHandoff();
       if (handed) {
-        setAo3DetectionError(null);
-        setUrlInput(handed);
+        changeUrl(handed);
         setEntryTab("url");
         setIsManualDialogOpen(false);
       }
@@ -663,9 +662,9 @@ export default function Home({ active = true }: { active?: boolean }) {
       <SiteHeader />
 
       {/* Main Content */}
-      <main className="flex-1 container mx-auto px-4 py-8">
-        <section className="mb-6 text-center w-full mx-auto max-w-3xl space-y-3" aria-labelledby="home-heading">
-          <h1 id="home-heading" className="text-3xl md:text-4xl font-bold tracking-tight font-serif text-foreground">
+      <main className="flex-1 container mx-auto px-4 py-4 md:py-8">
+        <section className="mb-4 md:mb-6 text-center w-full mx-auto max-w-3xl space-y-2 md:space-y-3" aria-labelledby="home-heading">
+          <h1 id="home-heading" className="text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight font-serif text-foreground">
             Convert Fanfiction & Web Fiction to EPUB
           </h1>
           <p className="text-base text-foreground/90">

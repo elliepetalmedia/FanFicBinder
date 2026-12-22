@@ -103,6 +103,11 @@ async function openReaderOffline(context, page, file) {
   assert.equal(await page.evaluate(() => document.activeElement.id), "content");
 }
 
+async function hydrated(page) {
+  const expected = new URL(page.url()).pathname.replace(/\/+$/, "") || "/";
+  await page.waitForFunction((path) => document.documentElement.dataset.fanficbinderRouteReady === path, expected);
+}
+
 async function followFragment(page, name) {
   await page.getByRole("link", { name, exact: true }).click();
   const target = await page.evaluate(() => document.getElementById(decodeURIComponent(location.hash.slice(1)))?.textContent);
@@ -163,6 +168,7 @@ try {
       await page.setViewportSize({ width: 360, height: 610 });
       const footer = page.getByRole("navigation", { name: "Footer navigation" });
       const disclosure = page.getByRole("complementary", { name: "Privacy disclosure" });
+      await hydrated(page);
       await disclosure.waitFor();
       for (const link of ["Contact", "Privacy Policy"]) await footer.getByRole("link", { name: link }).click({ trial: true });
       const epub = await download(page, "EPUB", "small");
@@ -258,7 +264,8 @@ try {
         available = true;
         await page.getByRole("button", { name: "Reload page" }).click();
         await page.getByRole("heading", { name: /Contact/ }).waitFor();
-        await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
+        await hydrated(page);
+      await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
         assert.ok(requests > before, "Reload performed a fresh route chunk request");
       } finally {
         await context.close();
@@ -276,6 +283,7 @@ try {
       const source = await download(page, "EPUB", "cover-source");
       const original = await readFile(source);
       await page.goto(origin + "/tools/epub-cover-changer/");
+      await hydrated(page);
       await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
       const binder = page.getByRole("link", { name: "Back to Binder", exact: true });
       await binder.click();
@@ -491,9 +499,11 @@ try {
         "/tools/word-count-to-pages/", "/tools/cover-studio/", "/tools/fanfiction-wrapped/"]) {
         await page.goto(origin + path);
         await page.locator("h1").waitFor();
-        await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
+        await hydrated(page);
+      await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
       }
       await page.goto(origin + "/guides/web-fiction-to-epub/");
+      await hydrated(page);
       await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
       await page.locator("#guide-url-entry").fill("https://example.test/story");
       await page.getByRole("button", { name: "Continue in the Binder" }).click();
@@ -506,11 +516,13 @@ try {
       const smokeOriginal = await readFile(smokeBook);
 
       await page.goto(origin + "/tools/epub-inspector/");
+      await hydrated(page);
       await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
       await page.locator("#epub-file").setInputFiles(smokeBook);
       await page.getByRole("heading", { name: "月の森", exact: true }).waitFor();
 
       await page.goto(origin + "/tools/epub-metadata-editor/");
+      await hydrated(page);
       await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
       await page.locator("#metadata-file").setInputFiles(smokeBook);
       await page.getByRole("heading", { name: "Current book metadata" }).waitFor();
@@ -530,12 +542,14 @@ try {
       assert.deepEqual(await readFile(smokeBook), smokeOriginal);
 
       await page.goto(origin + "/tools/reading-calculator/");
+      await hydrated(page);
       await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
       await page.locator("#story-words").fill("12000");
       await page.locator("#reading-speed").fill("200");
       await page.getByTestId("reading-duration").filter({ hasText: /1 hour/ }).waitFor();
 
       await page.goto(origin + "/tools/word-count-to-pages/");
+      await hydrated(page);
       await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
       await page.getByRole("button", { name: "Load worked example" }).click();
       await page.getByText("Estimated publication pages", { exact: true }).waitFor();
@@ -543,6 +557,7 @@ try {
       await page.getByRole("heading", { name: /signature calculator/i }).waitFor();
 
       await page.goto(origin + "/tools/cover-studio/");
+      await hydrated(page);
       await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
       await page.getByRole("button", { name: "Generate cover image" }).click();
       await page.getByRole("button", { name: "Use in an EPUB" }).click();
@@ -550,6 +565,7 @@ try {
       await page.getByText("Studio cover ready for review.", { exact: true }).waitFor();
 
       await page.goto(origin + "/tools/fanfiction-wrapped/");
+      await hydrated(page);
       await page.getByRole("complementary", { name: "Privacy disclosure" }).waitFor();
       await page.getByRole("button", { name: "Try example data" }).click();
       await page.getByRole("button", { name: "Generate recap" }).click();
